@@ -1,0 +1,18 @@
+archive:   112073913 bytes, 6800202 packets, 5717051 flows, 37 blocks
+pcap:      linktype 1, µs timestamps
+time:      2026-11-30T23:28:09.78562Z .. 2026-11-30T23:43:09.92997Z
+features:  sorted, columns, delta, checksum, indexed, block-local meta, dedup, flow context, grouped headers, xz codec
+delta:     all
+section        compressed   uncompressed    ratio
+flow ids          3248636        9126713    2.81x
+flow index       51343572      107636807    2.10x
+addr filter        124928         124928    1.00x
+hdr lens          1903432        6800232    3.57x
+headers          38603676      386971452   10.02x
+payloads         11666588       98999703    8.49x
+block meta        5025976       23628190    4.70x
+dedup refs         126356         159470    1.26x
+chunk table          3728           5542    1.49x
+dedup store         24552         571166   23.26x
+directory          127352         127352    1.00x
+block sizes: 5221808 .. 16010810 raw

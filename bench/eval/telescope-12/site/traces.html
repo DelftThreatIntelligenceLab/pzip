@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Per trace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css"></head>
+<body>
+<section class="band"><div class="in">
+ <div class="label">Per trace</div>
+ <h1>pzip beats xz -9 on all 29 traces, by 20 to 26%</h1>
+ <p class="muted">Each 15-minute capture from 00:13 to 07:13, compressed on its own by gzip -9, xz -9 and pzip (default profile, master). One thread per codec. These are the same runs as the overview.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="in grid2">
+ <div class="panel key">
+  <h2>pzip archive size relative to xz -9</h2>
+  <p class="small muted">Percent smaller than xz -9 on the same trace. The dashed line is the mean over all traces.</p>
+  <div class="fig s" id="vsxz"></div>
+ </div>
+ <div class="panel">
+  <h2>Ratio per trace</h2>
+  <div class="leg"><span><i style="background:var(--d1)"></i>pzip</span><span><i style="background:var(--d2)"></i>xz -9</span><span><i style="background:var(--d3)"></i>gzip -9</span></div>
+  <div class="fig s" id="ratio"></div>
+ </div>
+</div></section>
+
+<section class="band alt"><div class="in grid2">
+ <div class="panel">
+  <h2>Compression speed per trace</h2>
+  <p class="small muted">MB of pcap per second, logarithmic scale. Three traces ran at a time, so speeds are lower than on an idle machine.</p>
+  <div class="leg"><span><i style="background:var(--d1)"></i>pzip</span><span><i style="background:var(--d3)"></i>gzip -9</span><span><i style="background:var(--d2)"></i>xz -9</span></div>
+  <div class="fig s" id="cspeed"></div>
+ </div>
+ <div class="panel">
+  <h2>Decompression speed per trace</h2>
+  <p class="small muted">MB of pcap per second, logarithmic scale.</p>
+  <div class="leg"><span><i style="background:var(--d3)"></i>gzip -9</span><span><i style="background:var(--d1)"></i>pzip</span><span><i style="background:var(--d2)"></i>xz -9</span></div>
+  <div class="fig s" id="dspeed"></div>
+ </div>
+</div></section>
+
+<section class="band"><div class="in">
+ <h2>What each pzip archive is made of</h2>
+ <p>The flow index is 46–51% of every archive. Its share follows the number of flows per packet: the more single-probe flows a trace has, the larger the index.</p>
+ <div class="panel">
+  <div class="leg" id="secleg"></div>
+  <div class="fig t" id="breakdown"></div>
+ </div>
+</div></section>
+
+<section class="band alt"><div class="in">
+ <h2>All traces</h2>
+ <div class="panel scroll"><table class="cmp" id="tbl"></table></div>
+</div></section>
+
+<script src="site.js"></script>
+<script>
+{
+const T = TB;
+T.nav('traces.html');
+Promise.all([fetch('data.json').then(r => r.json()), T.data()]).then(([D, E]) => {
+  const R = D.rows, idx = R.map((_, i) => i), tk = idx.filter(i => i % 4 === 0);
+  const xs = { min: -0.5, max: R.length - 0.5, ticks: tk, fmt: i => R[Math.round(i)] ? R[Math.round(i)].t : '' };
+  const vs = R.map(r => (1 - r.pzm[0] / r.xz[0]) * 100), mean = vs.reduce((a, b) => a + b) / vs.length;
+
+  // bars as columns, drawn in svg
+  const vEl = document.getElementById('vsxz');
+  T.fig(vEl, (W, H) => {
+    const m = { l: 40, r: 10, t: 12, b: 34 }, n = R.length, bw = (W - m.l - m.r) / n;
+    const Y = T.scale({ min: 0, max: 30 }, H - m.b, m.t);
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="pzip size reduction versus xz per trace">`;
+    [0, 10, 20, 30].forEach(v => s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${v}%</text>`);
+    vs.forEach((v, i) => {
+      const x = m.l + i * bw;
+      s += `<path d="M${x + 1},${Y(0)}V${Y(v) + 3}q0,-3 3,-3h${Math.max(0, bw - 8)}q3,0 3,3V${Y(0)}Z" fill="var(--d1)"/>`;
+      if (i % (W < 520 ? 8 : 4) === 0) s += `<text x="${x + bw / 2}" y="${H - m.b + 20}" text-anchor="middle">${R[i].t}</text>`;
+      s += `<rect x="${x}" y="${m.t}" width="${bw}" height="${H - m.t - m.b}" fill="transparent" data-i="${i}"/>`;
+    });
+    s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(mean)}" y2="${Y(mean)}" stroke="var(--signal)" stroke-width="2" stroke-dasharray="6 4"/><text x="${W - m.r}" y="${Y(mean) - 8}" text-anchor="end" class="ink">mean ${mean.toFixed(1)}%</text>`;
+    s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--line2)"/>`;
+    vEl.innerHTML = s + '</svg>';
+    T.hover(vEl, '[data-i]', el => { const r = R[el.dataset.i]; return `<b>${T.esc(r.t)}</b><br>pzip ${T.mb(r.pzm[0])}<br>xz -9 ${T.mb(r.xz[0])}<br>${vs[el.dataset.i].toFixed(1)}% smaller`; });
+  })();
+
+  const ser = (v, name, color, f) => ({ name, color, pts: R.map((r, i) => [i, f(r, v), `${f(r, v).toFixed(f === ratio ? 2 : 1)}${f === ratio ? '×' : ' MB/s'}`]) });
+  const ratio = (r, v) => r.b / r[v][0], cs = (r, v) => r.b / r[v][1] / 1e6, ds = (r, v) => r.b / r[v][2] / 1e6;
+  T.lines(document.getElementById('ratio'), { aria: 'Ratio per trace', x: xs, y: { min: 2, max: 6, ticks: [2, 3, 4, 5, 6], fmt: v => v + '×' }, marks: false,
+    series: [ser('pzm', 'pzip', '--d1', ratio), ser('xz', 'xz -9', '--d2', ratio), ser('gz', 'gzip -9', '--d3', ratio)] });
+  T.lines(document.getElementById('cspeed'), { aria: 'Compression speed per trace', x: xs, y: { min: 1, max: 100, log: true, ticks: [1, 3, 10, 30, 100], fmt: v => v + '' }, marks: false,
+    series: [ser('pzm', 'pzip', '--d1', cs), ser('gz', 'gzip -9', '--d3', cs), ser('xz', 'xz -9', '--d2', cs)] });
+  T.lines(document.getElementById('dspeed'), { aria: 'Decompression speed per trace', x: xs, y: { min: 30, max: 1000, log: true, ticks: [30, 100, 300, 1000], fmt: v => v + '' }, marks: false,
+    series: [ser('gz', 'gzip -9', '--d3', ds), ser('pzm', 'pzip', '--d1', ds), ser('xz', 'xz -9', '--d2', ds)] });
+
+  const G = [['Flow index', ['flow index', 'directory'], '--d1'], ['Headers', ['headers', 'hdr lens'], '--d2'], ['Payloads', ['payloads'], '--d3'], ['Flow ids', ['flow ids'], '--d4'], ['Block metadata', ['block meta'], '--g1'], ['Filters and dedup', ['addr filter', 'dedup refs', 'chunk table', 'dedup store'], '--g2']];
+  document.getElementById('secleg').innerHTML = G.map(g => `<span><i style="background:var(${g[2]})"></i>${g[0]}</span>`).join('');
+  const S = E.sections, bEl = document.getElementById('breakdown');
+  const parts = S.map(s => { const tot = Object.entries(s).filter(([k]) => k !== 't').reduce((a, [, v]) => a + v, 0); return { t: s.t, tot, g: G.map(([n, ks]) => ks.reduce((a, k) => a + (s[k] || 0), 0)) }; });
+  const maxT = Math.max(...parts.map(p => p.tot));
+  T.fig(bEl, (W, H) => {
+    const m = { l: 44, r: 10, t: 12, b: 34 }, n = parts.length, bw = (W - m.l - m.r) / n;
+    const Y = T.scale({ min: 0, max: 200e6 }, H - m.b, m.t);
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Archive sections per trace">`;
+    [0, 50e6, 100e6, 150e6, 200e6].forEach(v => s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${v / 1e6}</text>`);
+    s += `<text x="${m.l - 8}" y="${m.t - 2}" text-anchor="end">MB</text>`;
+    parts.forEach((p, i) => {
+      const x = m.l + i * bw + 1, w = Math.max(1, bw - 3); let acc = 0;
+      p.g.forEach((v, k) => { const y0 = Y(acc), y1 = Y(acc + v); if (y0 - y1 > 0.5) s += `<rect x="${x}" y="${y1 + (k ? 1 : 0)}" width="${w}" height="${Math.max(0, y0 - y1 - (k ? 1 : 0))}" fill="var(${G[k][2]})"/>`; acc += v; });
+      if (i % (W < 520 ? 8 : 4) === 0) s += `<text x="${x + w / 2}" y="${H - m.b + 20}" text-anchor="middle">${p.t}</text>`;
+      s += `<rect x="${m.l + i * bw}" y="${m.t}" width="${bw}" height="${H - m.t - m.b}" fill="transparent" data-i="${i}"/>`;
+    });
+    bEl.innerHTML = s + '</svg>';
+    T.hover(bEl, '[data-i]', el => { const p = parts[el.dataset.i]; return `<b>${T.esc(p.t)}</b>, ${T.mb(p.tot)}<br>` + G.map(([n], k) => `${n}: ${T.mb(p.g[k])} (${(p.g[k] / p.tot * 100).toFixed(1)}%)`).join('<br>'); });
+  })();
+
+  T.table(document.getElementById('tbl'), ['Trace', 'pcap MB', 'packets', 'flows', 'gzip', 'xz', 'pzip', 'pzip vs xz', 'gzip MB/s', 'xz MB/s', 'pzip MB/s', 'pzip decomp MB/s'],
+    R.map((r, i) => [r.t, T.f0(r.b / 1e6), (r.p / 1e6).toFixed(2) + 'M', (r.f / 1e6).toFixed(2) + 'M', T.f2(ratio(r, 'gz')) + '×', T.f2(ratio(r, 'xz')) + '×', { v: T.f2(ratio(r, 'pzm')) + '×', win: 1 }, '−' + vs[i].toFixed(1) + '%', T.f1(cs(r, 'gz')), T.f1(cs(r, 'xz')), { v: T.f1(cs(r, 'pzm')), win: 1 }, T.f1(ds(r, 'pzm'))]));
+});
+}
+</script>
+</body></html>

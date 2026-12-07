@@ -1,0 +1,53 @@
+## telescope (telescope profile)
+limit    bs     op                   secs  maxrssMiB ok
+256M     16M    compress             3.47        196 ok
+256M     16M    compress+verify      4.11        195 ok
+256M     16M    decompress           0.61        132 ok
+256M     16M    merge                7.52        205 ok
+192M     4M     compress             3.35        174 ok
+192M     4M     compress+verify      3.78        176 ok
+192M     4M     decompress           0.52         81 ok
+192M     4M     merge                7.16        151 ok
+128M     4M     compress             0.00          3 FAIL: Error: /work/in.pcap
+128M     4M     compress+verify      0.00          3 FAIL: Error: /work/rm.pcap
+128M     4M     decompress           0.00          3 FAIL: Error: writing /work/d.pcap
+  MISMATCH decompress
+128M     4M     merge                0.00          3 FAIL: Error: No such file or directory (os error 2)
+96M      1M     compress             3.68         69 ok
+96M      1M     compress+verify      4.31         65 ok
+96M      1M     decompress           0.57         34 ok
+96M      1M     merge                8.41         68 ok
+64M      1M     compress             3.70         40 ok
+64M      1M     compress+verify      4.85         40 ok
+64M      1M     decompress           0.90         23 ok
+64M      1M     merge                8.64         43 ok
+48M      256K   compress             6.36         26 ok
+48M      256K   compress+verify      7.40         27 ok
+48M      256K   decompress           1.18         16 ok
+48M      256K   merge                0.00          3 FAIL: Error: a memory bound of 48 MiB is too small to merge these archives: it needs at least 56 MiB
+## mixed (default profile)
+limit    bs     op                   secs  maxrssMiB ok
+256M     16M    compress             1.95         85 ok
+256M     16M    compress+verify      2.20         86 ok
+256M     16M    decompress           0.24         83 ok
+256M     16M    merge                3.30        141 ok
+192M     4M     compress             1.94         87 ok
+192M     4M     compress+verify      2.15         86 ok
+192M     4M     decompress           0.22         61 ok
+192M     4M     merge                3.37        104 ok
+128M     4M     compress             2.09         65 ok
+128M     4M     compress+verify      2.27         67 ok
+128M     4M     decompress           0.23         40 ok
+128M     4M     merge                3.43         68 ok
+96M      1M     compress             1.42         49 ok
+96M      1M     compress+verify      1.66         47 ok
+96M      1M     decompress           0.23         26 ok
+96M      1M     merge                2.70         51 ok
+64M      1M     compress             1.92         29 ok
+64M      1M     compress+verify      2.23         28 ok
+64M      1M     decompress           0.25         18 ok
+64M      1M     merge                3.66         29 ok
+48M      256K   compress             3.40         18 ok
+48M      256K   compress+verify      3.74         18 ok
+48M      256K   decompress           0.44         16 ok
+48M      256K   merge                9.23         18 ok

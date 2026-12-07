@@ -1,0 +1,13 @@
+// For format details, see https://aka.ms/devcontainer.json.
+{
+	"name": "pzip (Rust)",
+	"image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
+	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends tcpdump xz-utils && cargo fetch",
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				"rust-lang.rust-analyzer"
+			]
+		}
+	}
+}

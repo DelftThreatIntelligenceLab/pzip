@@ -1,0 +1,16 @@
+[package]
+name = "libpzip"
+description = "Flow-aware pcap compression: the .pz archive format, its transforms and filtered reads"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+etherparse.workspace = true
+memmap2.workspace = true
+hashbrown.workspace = true
+flate2.workspace = true
+serde.workspace = true
+xz2.workspace = true
+zstd.workspace = true
+brotli.workspace = true

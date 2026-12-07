@@ -1,0 +1,1165 @@
+{
+  "input": "bench/corpus/telescope-12/trace_2026-12-01_05:28:10.pcap",
+  "input_bytes": 543532116,
+  "packets": 6305934,
+  "flows": 5650019,
+  "codecs": [
+    "zstd:12"
+  ],
+  "threads": 4,
+  "runs": 1,
+  "pzip_version": "0.1.0",
+  "unix_time": 1796122049,
+  "variants": [
+    {
+      "name": "plain",
+      "codec": "zstd:12",
+      "strategy": null,
+      "size": 168751873,
+      "ratio": 3.220895308225705,
+      "vs_plain_pct": 0.0,
+      "bytes_per_packet": 26.760805457209035,
+      "index_bytes": 0,
+      "blocks": 1,
+      "compress_mbps_median": 20.69657792288095,
+      "compress_mbps_best": 20.69657792288095,
+      "decompress_mbps_median": 370.939689832881,
+      "decompress_mbps_best": 370.939689832881,
+      "filters": []
+    },
+    {
+      "name": "sort",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": false,
+        "delta": "none",
+        "index": "none",
+        "block_size": 0,
+        "local_meta": false,
+        "checksum": false,
+        "dedup": false,
+        "flow_ctx": false,
+        "header_layout": "rows",
+        "filter_bits": 0,
+        "block_filter_bits": 0
+      },
+      "size": 166799225,
+      "ratio": 3.258600967720324,
+      "vs_plain_pct": -1.1571118976557937,
+      "bytes_per_packet": 26.451152993355148,
+      "index_bytes": 92,
+      "blocks": 1,
+      "compress_mbps_median": 24.602604951466848,
+      "compress_mbps_best": 24.602604951466848,
+      "decompress_mbps_median": 360.59715332819525,
+      "decompress_mbps_best": 360.59715332819525,
+      "filters": []
+    },
+    {
+      "name": "sort+columns",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "none",
+        "index": "none",
+        "block_size": 0,
+        "local_meta": false,
+        "checksum": false,
+        "dedup": false,
+        "flow_ctx": false,
+        "header_layout": "rows",
+        "filter_bits": 0,
+        "block_filter_bits": 0
+      },
+      "size": 152841239,
+      "ratio": 3.556187581023208,
+      "vs_plain_pct": -9.42841920338271,
+      "bytes_per_packet": 24.23768453650165,
+      "index_bytes": 130,
+      "blocks": 1,
+      "compress_mbps_median": 16.70004870342096,
+      "compress_mbps_best": 16.70004870342096,
+      "decompress_mbps_median": 211.46453922955786,
+      "decompress_mbps_best": 211.46453922955786,
+      "filters": []
+    },
+    {
+      "name": "sort+columns+delta",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "none",
+        "block_size": 0,
+        "local_meta": false,
+        "checksum": false,
+        "dedup": false,
+        "flow_ctx": false,
+        "header_layout": "rows",
+        "filter_bits": 0,
+        "block_filter_bits": 0
+      },
+      "size": 153266094,
+      "ratio": 3.5463297968564396,
+      "vs_plain_pct": -9.17665607184105,
+      "bytes_per_packet": 24.30505837834649,
+      "index_bytes": 130,
+      "blocks": 1,
+      "compress_mbps_median": 9.028877321769793,
+      "compress_mbps_best": 9.028877321769793,
+      "decompress_mbps_median": 28.526005864923025,
+      "decompress_mbps_best": 28.526005864923025,
+      "filters": []
+    },
+    {
+      "name": "sort+columns+delta+csum",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "none",
+        "block_size": 0,
+        "local_meta": false,
+        "checksum": true,
+        "dedup": false,
+        "flow_ctx": false,
+        "header_layout": "rows",
+        "filter_bits": 0,
+        "block_filter_bits": 0
+      },
+      "size": 122044196,
+      "ratio": 4.453567918952901,
+      "vs_plain_pct": -27.67831619860006,
+      "bytes_per_packet": 19.353865105470497,
+      "index_bytes": 130,
+      "blocks": 1,
+      "compress_mbps_median": 4.19344034660147,
+      "compress_mbps_best": 4.19344034660147,
+      "decompress_mbps_median": 28.164954238432802,
+      "decompress_mbps_best": 28.164954238432802,
+      "filters": []
+    },
+    {
+      "name": "sort+columns+delta+csum+local",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "none",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": false,
+        "flow_ctx": false,
+        "header_layout": "rows",
+        "filter_bits": 0,
+        "block_filter_bits": 0
+      },
+      "size": 124014914,
+      "ratio": 4.382796378829082,
+      "vs_plain_pct": -26.51049627164731,
+      "bytes_per_packet": 19.666383124212846,
+      "index_bytes": 127,
+      "blocks": 1,
+      "compress_mbps_median": 10.282029772125167,
+      "compress_mbps_best": 10.282029772125167,
+      "decompress_mbps_median": 36.58579548458988,
+      "decompress_mbps_best": 36.58579548458988,
+      "filters": []
+    },
+    {
+      "name": "no-sort+columns+delta+csum",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "arrival",
+        "columns": true,
+        "delta": "all",
+        "index": "none",
+        "block_size": 0,
+        "local_meta": false,
+        "checksum": true,
+        "dedup": false,
+        "flow_ctx": false,
+        "header_layout": "rows",
+        "filter_bits": 0,
+        "block_filter_bits": 0
+      },
+      "size": 124497248,
+      "ratio": 4.365816311056129,
+      "vs_plain_pct": -26.224671888530683,
+      "bytes_per_packet": 19.742872031327952,
+      "index_bytes": 121,
+      "blocks": 1,
+      "compress_mbps_median": 25.58746338985937,
+      "compress_mbps_best": 25.58746338985937,
+      "decompress_mbps_median": 24.92512016302037,
+      "decompress_mbps_best": 24.92512016302037,
+      "filters": []
+    },
+    {
+      "name": "indexed@single",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 116735357,
+      "ratio": 4.656105313491267,
+      "vs_plain_pct": -30.824259947621435,
+      "bytes_per_packet": 18.51198521900166,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 20.100336794770346,
+      "compress_mbps_best": 20.100336794770346,
+      "decompress_mbps_median": 19.677812040100726,
+      "decompress_mbps_best": 19.677812040100726,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 116608197,
+          "read_fraction": 0.9989106984955723,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 27520.628041999997
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 116608197,
+          "read_fraction": 0.9989106984955723,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 36255.100667
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/no-flow-ctx",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": false,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 166938413,
+      "ratio": 3.2558840486880634,
+      "vs_plain_pct": -1.0746310353544897,
+      "bytes_per_packet": 26.47322553645503,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 8.326127075528126,
+      "compress_mbps_best": 8.326127075528126,
+      "decompress_mbps_median": 15.702221900221115,
+      "decompress_mbps_best": 15.702221900221115,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 166811253,
+          "read_fraction": 0.999238281964499,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 31706.5895
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 166811253,
+          "read_fraction": 0.999238281964499,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 14812.936833
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/header-rows",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "rows",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 130016062,
+      "ratio": 4.180499760098871,
+      "vs_plain_pct": -22.954299890941066,
+      "bytes_per_packet": 20.618049919329952,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 8.142657572899136,
+      "compress_mbps_best": 8.142657572899136,
+      "decompress_mbps_median": 32.96372040035196,
+      "decompress_mbps_best": 32.96372040035196,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 129888902,
+          "read_fraction": 0.9990219669935858,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 9426.755458000001
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 129888902,
+          "read_fraction": 0.9990219669935858,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 7248.036583
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/groups",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "groups",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 123726371,
+      "ratio": 4.39301752412992,
+      "vs_plain_pct": -26.681482818267742,
+      "bytes_per_packet": 19.62062574711375,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 14.302436767521227,
+      "compress_mbps_best": 14.302436767521227,
+      "decompress_mbps_median": 67.2979321101822,
+      "decompress_mbps_best": 67.2979321101822,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 123599211,
+          "read_fraction": 0.9989722482040632,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 7394.256958999999
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 123599211,
+          "read_fraction": 0.9989722482040632,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 11088.329166
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/delta-v5",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "mac+ipid+seq+ack+ts",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 118614452,
+      "ratio": 4.582343102676898,
+      "vs_plain_pct": -29.710734529150972,
+      "bytes_per_packet": 18.809973589955113,
+      "index_bytes": 59579352,
+      "blocks": 1,
+      "compress_mbps_median": 19.79014093544046,
+      "compress_mbps_best": 19.79014093544046,
+      "decompress_mbps_median": 28.643243521013375,
+      "decompress_mbps_best": 28.643243521013375,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 118487292,
+          "read_fraction": 0.9989279552545587,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 8355.798958
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 118487292,
+          "read_fraction": 0.9989279552545587,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 6630.443958
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/delta-no-ack-rank",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "mac+ipid+seq+ack+win+ts+ts-clock+sack+len+roles",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 116735357,
+      "ratio": 4.656105313491267,
+      "vs_plain_pct": -30.824259947621435,
+      "bytes_per_packet": 18.51198521900166,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 11.335266663658487,
+      "compress_mbps_best": 11.335266663658487,
+      "decompress_mbps_median": 66.22551584584924,
+      "decompress_mbps_best": 66.22551584584924,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 116608197,
+          "read_fraction": 0.9989106984955723,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 16809.83675
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 116608197,
+          "read_fraction": 0.9989106984955723,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 24354.755917
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/delta-no-win",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "mac+ipid+seq+ack+ack-rank+ts+ts-clock+sack+len+roles",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 116713385,
+      "ratio": 4.656981853452369,
+      "vs_plain_pct": -30.837280247550204,
+      "bytes_per_packet": 18.50850088186778,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 16.061599277131474,
+      "compress_mbps_best": 16.061599277131474,
+      "decompress_mbps_median": 45.49400750960422,
+      "decompress_mbps_best": 45.49400750960422,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 116586225,
+          "read_fraction": 0.9989104934279818,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 13466.369999999999
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 116586225,
+          "read_fraction": 0.9989104934279818,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 15568.250792
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/delta-no-ts-clock",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "mac+ipid+seq+ack+ack-rank+win+ts+sack+len+roles",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 116725046,
+      "ratio": 4.656516614266316,
+      "vs_plain_pct": -30.830370102025473,
+      "bytes_per_packet": 18.51035009246846,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 18.434843416723066,
+      "compress_mbps_best": 18.434843416723066,
+      "decompress_mbps_median": 29.005588794174695,
+      "decompress_mbps_best": 29.005588794174695,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 116597886,
+          "read_fraction": 0.9989106022712555,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 8771.225042
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 116597886,
+          "read_fraction": 0.9989106022712555,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 12174.478958
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/delta-no-sack",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "mac+ipid+seq+ack+ack-rank+win+ts+ts-clock+len+roles",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 116735357,
+      "ratio": 4.656105313491267,
+      "vs_plain_pct": -30.824259947621435,
+      "bytes_per_packet": 18.51198521900166,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 14.63634247174445,
+      "compress_mbps_best": 14.63634247174445,
+      "decompress_mbps_median": 43.949557795660745,
+      "decompress_mbps_best": 43.949557795660745,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 116608197,
+          "read_fraction": 0.9989106984955723,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 14046.618708
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 116608197,
+          "read_fraction": 0.9989106984955723,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 14874.818041999999
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/delta-no-len",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "mac+ipid+seq+ack+ack-rank+win+ts+ts-clock+sack+roles",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 117251158,
+      "ratio": 4.63562258378719,
+      "vs_plain_pct": -30.518603488329877,
+      "bytes_per_packet": 18.593781349440068,
+      "index_bytes": 58183779,
+      "blocks": 1,
+      "compress_mbps_median": 15.037815807280314,
+      "compress_mbps_best": 15.037815807280314,
+      "decompress_mbps_median": 47.59565974699406,
+      "decompress_mbps_best": 47.59565974699406,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 117123998,
+          "read_fraction": 0.9989154904551134,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 23100.573542
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 117123998,
+          "read_fraction": 0.9989154904551134,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 8472.322875
+        }
+      ]
+    },
+    {
+      "name": "indexed@single/delta-no-roles",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "mac+ipid+seq+ack+ack-rank+win+ts+ts-clock+sack+len",
+        "index": "full",
+        "block_size": 0,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 118130930,
+      "ratio": 4.60109910249585,
+      "vs_plain_pct": -29.9972629044538,
+      "bytes_per_packet": 18.73329628886062,
+      "index_bytes": 59579352,
+      "blocks": 1,
+      "compress_mbps_median": 9.585644019092644,
+      "compress_mbps_best": 9.585644019092644,
+      "decompress_mbps_median": 62.843133861366944,
+      "decompress_mbps_best": 62.843133861366944,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 118003770,
+          "read_fraction": 0.9989235672655756,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 13405.375250000001
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 118003770,
+          "read_fraction": 0.9989235672655756,
+          "blocks_read": 1,
+          "blocks_total": 1,
+          "ms_median": 8352.128959
+        }
+      ]
+    },
+    {
+      "name": "indexed@4M",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 4194304,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 118889407,
+      "ratio": 4.571745538271546,
+      "vs_plain_pct": -29.547800041306804,
+      "bytes_per_packet": 18.85357617126979,
+      "index_bytes": 58191802,
+      "blocks": 131,
+      "compress_mbps_median": 35.2812069362104,
+      "compress_mbps_best": 35.2812069362104,
+      "decompress_mbps_median": 305.6910954401724,
+      "decompress_mbps_best": 305.6910954401724,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 72973420,
+          "read_fraction": 0.613792446622263,
+          "blocks_read": 30,
+          "blocks_total": 131,
+          "ms_median": 682.5671669999999
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 60763145,
+          "read_fraction": 0.5110896465317554,
+          "blocks_read": 1,
+          "blocks_total": 131,
+          "ms_median": 521.7534579999999
+        }
+      ]
+    },
+    {
+      "name": "indexed@4M/no-dedup",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 4194304,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": false,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 119123965,
+      "ratio": 4.562743659514691,
+      "vs_plain_pct": -29.408804250723787,
+      "bytes_per_packet": 18.89077256438142,
+      "index_bytes": 58190746,
+      "blocks": 131,
+      "compress_mbps_median": 57.63967377395112,
+      "compress_mbps_best": 57.63967377395112,
+      "decompress_mbps_median": 375.33333275787925,
+      "decompress_mbps_best": 375.33333275787925,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 73010759,
+          "read_fraction": 0.6128973208707417,
+          "blocks_read": 30,
+          "blocks_total": 131,
+          "ms_median": 620.3390420000001
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 60744324,
+          "read_fraction": 0.50992530344335,
+          "blocks_read": 1,
+          "blocks_total": 131,
+          "ms_median": 494.142375
+        }
+      ]
+    },
+    {
+      "name": "indexed@4M/order-services",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "services",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 4194304,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 108038328,
+      "ratio": 5.0309193603958775,
+      "vs_plain_pct": -35.97799770791285,
+      "bytes_per_packet": 17.132803483195353,
+      "index_bytes": 58191247,
+      "blocks": 130,
+      "compress_mbps_median": 72.20281761986716,
+      "compress_mbps_best": 72.20281761986716,
+      "decompress_mbps_median": 204.2806351286589,
+      "decompress_mbps_best": 204.2806351286589,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 61818892,
+          "read_fraction": 0.5721940828258653,
+          "blocks_read": 7,
+          "blocks_total": 130,
+          "ms_median": 1062.604959
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 60614729,
+          "read_fraction": 0.5610483809042287,
+          "blocks_read": 1,
+          "blocks_total": 130,
+          "ms_median": 1149.901209
+        }
+      ]
+    },
+    {
+      "name": "indexed@4M/index-ports",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "ports",
+        "block_size": 4194304,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 125480286,
+      "ratio": 4.331613620963536,
+      "vs_plain_pct": -25.64213731719588,
+      "bytes_per_packet": 19.898762974683844,
+      "index_bytes": 31851721,
+      "blocks": 131,
+      "compress_mbps_median": 102.98499322136647,
+      "compress_mbps_best": 102.98499322136647,
+      "decompress_mbps_median": 413.61191017770466,
+      "decompress_mbps_best": 413.61191017770466,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 58691061,
+          "read_fraction": 0.46773132952534074,
+          "blocks_read": 34,
+          "blocks_total": 131,
+          "ms_median": 626.379458
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 37478000,
+          "read_fraction": 0.2986763992552583,
+          "blocks_read": 1,
+          "blocks_total": 131,
+          "ms_median": 392.463709
+        }
+      ]
+    },
+    {
+      "name": "indexed@16M",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 16777216,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 117380484,
+      "ratio": 4.630515205577105,
+      "vs_plain_pct": -30.44196670931173,
+      "bytes_per_packet": 18.614289968781787,
+      "index_bytes": 58185809,
+      "blocks": 33,
+      "compress_mbps_median": 83.4207382137951,
+      "compress_mbps_best": 83.4207382137951,
+      "decompress_mbps_median": 390.6499776386766,
+      "decompress_mbps_best": 390.6499776386766,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 73507733,
+          "read_fraction": 0.6262347069552039,
+          "blocks_read": 8,
+          "blocks_total": 33,
+          "ms_median": 620.4255840000001
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 62038518,
+          "read_fraction": 0.5285249803536336,
+          "blocks_read": 1,
+          "blocks_total": 33,
+          "ms_median": 557.7095410000001
+        }
+      ]
+    },
+    {
+      "name": "indexed@16M/no-dedup",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 16777216,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": false,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 117421313,
+      "ratio": 4.628905111970601,
+      "vs_plain_pct": -30.417772014891952,
+      "bytes_per_packet": 18.62076466388643,
+      "index_bytes": 58185531,
+      "blocks": 33,
+      "compress_mbps_median": 85.09839020882002,
+      "compress_mbps_best": 85.09839020882002,
+      "decompress_mbps_median": 382.9076077479923,
+      "decompress_mbps_best": 382.9076077479923,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 73503382,
+          "read_fraction": 0.625979901962091,
+          "blocks_read": 8,
+          "blocks_total": 33,
+          "ms_median": 628.5649169999999
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 62022901,
+          "read_fraction": 0.5282082052684933,
+          "blocks_read": 1,
+          "blocks_total": 33,
+          "ms_median": 549.772
+        }
+      ]
+    },
+    {
+      "name": "indexed@16M/order-services",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "services",
+        "columns": true,
+        "delta": "all",
+        "index": "full",
+        "block_size": 16777216,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 107439555,
+      "ratio": 5.058957252754817,
+      "vs_plain_pct": -36.3328222140681,
+      "bytes_per_packet": 17.037849587388642,
+      "index_bytes": 58185715,
+      "blocks": 33,
+      "compress_mbps_median": 72.99500017943286,
+      "compress_mbps_best": 72.99500017943286,
+      "decompress_mbps_median": 197.75393646646455,
+      "decompress_mbps_best": 197.75393646646455,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 62084521,
+          "read_fraction": 0.5778553438721894,
+          "blocks_read": 2,
+          "blocks_total": 33,
+          "ms_median": 1073.5127909999999
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 61600101,
+          "read_fraction": 0.573346576128317,
+          "blocks_read": 1,
+          "blocks_total": 33,
+          "ms_median": 1261.987959
+        }
+      ]
+    },
+    {
+      "name": "indexed@16M/index-ports",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "ports",
+        "block_size": 16777216,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 119699543,
+      "ratio": 4.540803601898463,
+      "vs_plain_pct": -29.067724777194027,
+      "bytes_per_packet": 18.982048178747192,
+      "index_bytes": 31845747,
+      "blocks": 33,
+      "compress_mbps_median": 99.74587244403686,
+      "compress_mbps_best": 99.74587244403686,
+      "decompress_mbps_median": 385.4070646400605,
+      "decompress_mbps_best": 385.4070646400605,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 57519231,
+          "read_fraction": 0.48053008021927035,
+          "blocks_read": 9,
+          "blocks_total": 33,
+          "ms_median": 687.07075
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 37814751,
+          "read_fraction": 0.31591391288770415,
+          "blocks_read": 1,
+          "blocks_total": 33,
+          "ms_median": 441.464042
+        }
+      ]
+    },
+    {
+      "name": "telescope@16M",
+      "codec": "zstd:12",
+      "strategy": {
+        "order": "flows",
+        "columns": true,
+        "delta": "all",
+        "index": "ports",
+        "block_size": 16777216,
+        "local_meta": true,
+        "checksum": true,
+        "dedup": true,
+        "flow_ctx": true,
+        "header_layout": "columns",
+        "filter_bits": 8,
+        "block_filter_bits": 4
+      },
+      "size": 119699543,
+      "ratio": 4.540803601898463,
+      "vs_plain_pct": -29.067724777194027,
+      "bytes_per_packet": 18.982048178747192,
+      "index_bytes": 31845747,
+      "blocks": 33,
+      "compress_mbps_median": 100.82450998253228,
+      "compress_mbps_best": 100.82450998253228,
+      "decompress_mbps_median": 382.76208745473673,
+      "decompress_mbps_best": 382.76208745473673,
+      "filters": [
+        {
+          "filter": "host x.x.x.x",
+          "packets_out": 227637,
+          "compressed_read": 57519231,
+          "read_fraction": 0.48053008021927035,
+          "blocks_read": 9,
+          "blocks_total": 33,
+          "ms_median": 691.567042
+        },
+        {
+          "filter": "host x.x.x.x and host x.x.x.x and port 10514 and port 51833",
+          "packets_out": 1,
+          "compressed_read": 37814751,
+          "read_fraction": 0.31591391288770415,
+          "blocks_read": 1,
+          "blocks_total": 33,
+          "ms_median": 440.2095
+        }
+      ]
+    }
+  ]
+}
