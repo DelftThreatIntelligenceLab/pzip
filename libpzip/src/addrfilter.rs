@@ -35,14 +35,34 @@ use crate::flow::FlowKey;
 use anyhow::{Result, bail, ensure};
 use std::net::IpAddr;
 
-/// Fingerprint bits of the capture's filter: 0.39% false positives, so a
-/// search over many archives rarely opens one in vain.
-pub const DEFAULT_FILTER_BITS: u8 = 8;
+/// Fingerprint bits of the capture's filter: the widest from `MAX_BITS`
+/// down to `MIN_BITS` (6.25% false positives) whose filter is at most
+/// 1/`MAX_SHARE` of the archive; below that, no filter (FORMAT.md §4.5).
+pub const MIN_BITS: u8 = 4;
+pub const MAX_BITS: u8 = 16;
+pub const MAX_SHARE: u64 = 1000;
 
-/// Fingerprint bits of the per-block filters: 6.25% false positives. The
-/// capture's filter has already ruled out absent addresses, so a false
-/// positive here costs one extra block read.
-pub const DEFAULT_BLOCK_FILTER_BITS: u8 = 4;
+/// The capture's address filter for the address hashes `keys`, encoded, for
+/// an archive of `archive_len` bytes; empty if not even a `MIN_BITS` filter
+/// fits its share. The filter is built once with `MAX_BITS` and narrowed.
+pub fn capture_filter(keys: Vec<u64>, archive_len: u64) -> Vec<u8> {
+    fit_capture_filter(&AddrFilter::build(keys, MAX_BITS), archive_len)
+}
+
+/// `capture_filter` from the filter built with `MAX_BITS`.
+pub fn fit_capture_filter(full: &AddrFilter, archive_len: u64) -> Vec<u8> {
+    let budget = archive_len / MAX_SHARE;
+    let mut out = Vec::new();
+    for bits in (MIN_BITS..=MAX_BITS).rev() {
+        let f = full.narrowed(bits);
+        out.clear();
+        f.encode(&mut out);
+        if out.len() as u64 <= budget {
+            return out;
+        }
+    }
+    Vec::new()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddrFilter {
@@ -224,6 +244,20 @@ impl AddrFilter {
         self.may_contain(&ip_key(ip))
     }
 
+    /// The same filter with `bits`-bit fingerprints (at most its own): each
+    /// slot keeps its low bits. Fingerprints and slots are XORs, so this is
+    /// exactly the filter `build` gives with `bits` for the same keys.
+    pub fn narrowed(&self, bits: u8) -> AddrFilter {
+        assert!(bits >= 1 && bits <= self.bits, "can only narrow a filter");
+        let slots = if self.seg_count == 0 { 0 } else { (self.seg_count as usize + 2) << self.seg_log };
+        let mut f = AddrFilter { bits, seed: self.seed, seg_log: self.seg_log, seg_count: self.seg_count, fps: vec![0; (slots * bits as usize).div_ceil(8)] };
+        let mask = (1u32 << bits) - 1;
+        for i in 0..slots {
+            f.set(i, self.get(i) & mask);
+        }
+        f
+    }
+
     /// Encoded size in bytes.
     pub fn len_bytes(&self) -> usize {
         self.fps.len()
@@ -290,6 +324,30 @@ mod tests {
         assert!(!filter_of(&[], 8).may_contain_ip("1.2.3.4".parse().unwrap()));
         // IPv4 and IPv6 never share keys.
         assert_ne!(ip_key("1.2.3.4".parse().unwrap()), ip_key("::102:304".parse().unwrap()));
+    }
+
+    #[test]
+    fn narrowing_equals_building_narrower() {
+        for n in [0u32, 1, 7, 1000, 30_000] {
+            let ips: Vec<IpAddr> = (0..n).map(|i| IpAddr::from((0x0a00_0000 + i * 31).to_be_bytes())).collect();
+            let wide = filter_of(&ips, MAX_BITS);
+            for bits in [MIN_BITS, 8, 13, MAX_BITS] {
+                assert_eq!(wide.narrowed(bits), filter_of(&ips, bits), "n={n} bits={bits}");
+            }
+        }
+    }
+
+    #[test]
+    fn capture_filter_takes_the_widest_that_fits() {
+        let keys: Vec<u64> = (0..10_000u32).map(|i| key_hash(&ip_key(IpAddr::from((0x0a00_0000 + i).to_be_bytes())))).collect();
+        let width = |enc: &[u8]| enc.first().copied();
+        // About 1.2 bits per fingerprint bit and address: 16 bits need about
+        // 24 KB, so 24 MB of archive; 4 bits about 6 KB.
+        assert_eq!(width(&capture_filter(keys.clone(), 100 << 20)), Some(MAX_BITS));
+        let mid = capture_filter(keys.clone(), 12 << 20);
+        assert!((MIN_BITS + 1..MAX_BITS).contains(&width(&mid).unwrap()), "{:?}", width(&mid));
+        assert!(mid.len() as u64 <= (12 << 20) / MAX_SHARE);
+        assert!(capture_filter(keys, 1 << 20).is_empty());
     }
 
     #[test]

@@ -1,9 +1,15 @@
-# The `.pz` archive format, version 6
+# The `.pz` archive format, version 7
 
 This document specifies the byte-level layout of a pzip archive and the
 transforms needed to turn it back into the original pcap. It is written for
 someone implementing a reader, or reviewing the writer, without reading the
 Rust source.
+
+Version 7 is the first final version of the format: every technique that
+earlier versions made optional is now always applied, and the head records
+only what still varies between archives (§2). The choices are documented
+in `bench/EXPERIMENTS.md`; the `pre-v7` tag in the repository holds the last
+version with every option, for comparing them.
 
 `tools/pzdump.py` is an independent reader written from this document. It
 decodes the container, directory, flow index, flow ids and metadata, and
@@ -56,12 +62,11 @@ decompress only the blocks it needs.
 ```text
 offset 0
 ┌────────────────────────────────────────────────┐
-│ head: "PZIP", version, flags, delta coding,    │ 33 bytes
-│       pcap header                              │
+│ head: "PZIP", version, flags, pcap header      │ 31 bytes
 ├────────────────────────────────────────────────┤
 │ compressed streams, back to back:              │
-│   7 global streams                             │
-│   per block: 1, 3, 4 or 5 streams              │
+│   3 global streams                             │
+│   per block: 4 or 5 streams                    │
 │   dedup store blocks                           │
 ├────────────────────────────────────────────────┤
 │ directory (uvarints, uncompressed)             │
@@ -74,15 +79,14 @@ offset 0
 
 ## 2. Container
 
-### Head (33 bytes)
+### Head (31 bytes)
 
 | offset | size | field | value |
 |---:|---:|---|---|
 | 0 | 4 | magic | `50 5A 49 50` ("PZIP") |
-| 4 | 1 | version | `06` |
+| 4 | 1 | version | `07` |
 | 5 | 2 | flags | u16 LE, see below |
-| 7 | 2 | delta coding | u16 LE, see below |
-| 9 | 24 | pcap global header | copied verbatim from the input |
+| 7 | 24 | pcap global header | copied verbatim from the input |
 
 The pcap global header determines:
 - **byte order** of the original records: magic `a1b2c3d4` / `a1b23c4d`,
@@ -90,73 +94,48 @@ The pcap global header determines:
 - **timestamp unit**: µs for `a1b2c3d4`, ns for `a1b23c4d`
 - **link type**: the u32 at offset 20, masked with `0x0FFFFFFF`
 
-Readers must reject any version other than 6.
+Readers must reject any version other than 7.
 
 ### Flags (u16, little-endian)
 
 | bit | value | name | meaning |
 |---:|---:|---|---|
-| 0 | 0x0001 | `TLS_STRIPPED` | informational: the input was transformed by `--strip-tls` before compression |
-| 1 | 0x0002 | `SORTED` | packets are stored in flow order (§5) |
-| 2 | 0x0004 | `COLUMNS` | blocks hold separate header/payload streams (§6); otherwise raw records |
-| 3 | 0x0008 | `DELTA` | the per-direction prediction transform (length fields, MACs, IPv4 id, TCP seq/ack/window, timestamps and SACK options) was applied (§7.2) |
-| 4 | 0x0010 | `TS_SPLIT` | timestamps use the split encoding (§4.4); only with `COLUMNS` |
-| 5 | 0x0020 | `HAS_FIDS` | global stream 0 holds per-packet flow ids; set iff `SORTED` or `HAS_INDEX` |
-| 6 | 0x0040 | `HAS_INDEX` | global stream 4 holds the flow index |
-| 7 | 0x0080 | `LOCAL_META` | timestamps and lengths are stored per block, not globally; only with `COLUMNS` |
-| 8 | 0x0100 | `CHECKSUM` | the checksum transform was applied (§7.1) |
-| 9 | 0x0200 | `DEDUP` | payload chunks shared between blocks live in the dedup store (§6.3); only with `COLUMNS` and more than one block |
-| 10 | 0x0400 | `DEFLATE` | codec field, low bit (below) |
-| 11 | 0x0800 | `ZSTD` | codec field, high bit (below) |
-| 12 | 0x1000 | `FLOW_CTX` | the flow index is decoding context: addresses and ports are rebuilt from it (§7.3; only ports with `NO_INDEX_ADDRS`, §7.4) and timestamps are coded per flow (§4.4); only with `HAS_INDEX` |
-| 13 | 0x2000 | `SERVICE_ORDER` | flows are stored in service order (§5); only with `SORTED` and `HAS_INDEX` |
-| 14 | 0x4000 | `HDR_GROUPED` | each block's header stream is grouped by header length (§6.4); only with `COLUMNS` |
-| 15 | 0x8000 | `NO_INDEX_ADDRS` | the flow index holds no IP addresses (§4.2); only with `HAS_INDEX` |
+| 0 | 0x0001 | `TLS_STRIPPED` | the input was transformed by `--strip-tls` (lossy) before compression; readers decode as usual |
+| 1 | 0x0002 | `TS_SPLIT` | timestamps use the split encoding (§4.4) |
+| 2 | 0x0004 | `DEDUP` | blocks carry dedup references and payload chunks shared between blocks live in the dedup store (§6.2) |
+| 3 | 0x0008 | `SERVICE_ORDER` | flows are stored in service order instead of order of first appearance (§5) |
+| 4 | 0x0010 | `HEADER_XZ` | header-side streams are xz streams; otherwise zstd frames |
+| 5 | 0x0020 | `PAYLOAD_XZ` | payload-side streams are xz streams; otherwise zstd frames |
 
-### Delta coding (u16, little-endian)
+Readers must reject bits 6–15.
 
-Which predictions the writer applied (`--delta-coding`), one bit each.
-Bits 0–9 select the steps of §7.2; `DELTA` is set iff any of them is.
-Bit 10 records the role order of the flow index (§4.2), which a reader
-takes from the index itself. Readers must reject bits 11–15.
+Every archive of this version has: packets grouped by flow (§5), a flow
+index and per-packet flow ids (§4.1, §4.2), separate header, payload and
+metadata streams per block (§6), header rows as field columns (§6.3), and
+all transforms of §7. Earlier versions had a flag for each.
 
-| bit | name | prediction | § |
-|---:|---|---|---|
-| 0 | `mac` | MAC addresses: XOR with the previous frame's, or the peer's swapped | 7.2 step 1 |
-| 1 | `ipid` | IPv4 id: difference from the previous id | 7.2 step 2 |
-| 2 | `seq` | TCP seq: difference from the predicted seq | 7.2 step 3 |
-| 3 | `ack` | TCP ack: difference from the previous ack | 7.2 step 3 |
-| 4 | `ack-rank` | TCP ack: rank among the peer's latest segment ends (takes precedence over `ack`) | 7.2 step 3 |
-| 5 | `win` | TCP window: difference from the previous window | 7.2 step 3 |
-| 6 | `ts` | TSval from the previous TSval, TSecr from the peer's TSval | 7.2 step 4 |
-| 7 | `ts-clock` | TSval advanced by the elapsed time at the direction's clock rate | 7.2 step 4 |
-| 8 | `sack` | SACK edges from the ack | 7.2 step 5 |
-| 9 | `len` | IP and UDP length fields swapped with 0 when they equal the captured length | 7.2 step 0 |
-| 10 | `roles` | flow index endpoints in the roles of the flow's first packet | 4.2 |
+**Codecs.** Each stream belongs to one side, which decides its codec:
+- **header side:** the global streams (flow ids, flow index, dedup chunk
+  lengths), and every block's header lengths, headers, metadata and dedup
+  references;
+- **payload side:** every block's payloads and the dedup store blocks.
 
-pzip writes all bits by default (`0x07FF`); v5 archives correspond to
-`mac`, `ipid`, `seq`, `ack` and `ts` (`0x004F`) without `roles`.
-
-The **codec** is chosen by bits 10 and 11, read together as a field:
-- neither set: every non-empty stream is an **.xz stream** (XZ container,
-  LZMA2)
-- `DEFLATE` only: a **zlib stream** (RFC 1950)
-- `ZSTD` only: a **zstd frame** (RFC 8878)
-- both: a **brotli stream** (RFC 7932)
+A side's stream is an **.xz stream** (XZ container, LZMA2) if its flag is
+set, else a **zstd frame** (RFC 8878).
 
 *Encoder choices for the codecs:*
-- **xz:** CRC32 check; the LZMA2 preset from `-l`; dictionary size
+- **xz:** CRC32 check; the LZMA2 preset from the level; dictionary size
   `max(4096, raw length)` rounded up to a power of two, at most 64 MiB,
   at every level (so presets 7–9, which differ from 6 only in dictionary
   size, give the same output as 6). The `archive` profile codes header
-  streams with `nice_len` 128 instead of the preset's
-- **deflate:** level from `-l`
-- **zstd:** level from `-l`; content size recorded in the frame
-- **brotli:** quality from `-l`; window `lgwin` = ⌈log₂(raw length + 16)⌉,
-  clamped to 10–24 (standard windows only, no large-window extension)
+  streams with `nice_len` 128 instead of the preset's.
+- **zstd:** the level; content size recorded in the frame.
+- **profiles:** `default` zstd 9 on both sides; `ht` zstd 3 on both sides;
+  `archive` xz -6 on both sides.
 
 Readers should accept any valid stream of the indicated codec.
 
+### Streams
 ### Streams
 
 Each stream is identified by a **stream reference**, written in the
@@ -176,7 +155,7 @@ directory as three uvarints:
 
 *Encoder choice:* streams are written back to back after the head, in this
 order:
-1. the 7 global streams
+1. the 3 global streams
 2. every block's streams, in block order
 3. the dedup store blocks
 
@@ -207,7 +186,7 @@ npackets        uvarint   packets in the original pcap
 nflows          uvarint   entries in the flow index (also the flow-id range)
 trailer_len     uvarint
 trailer         bytes     bytes after the last complete pcap record, verbatim
-global[0..7]    7 × stream ref   (off, clen, raw)
+global[0..3]    3 × stream ref   (off, clen, raw)
 nblocks         uvarint
 blocks          nblocks × block entry
 if DEDUP:
@@ -228,13 +207,9 @@ file. Timestamps are in file units (`sec × unit + fraction`, §4.2).
 
 | # | content | present when |
 |---:|---|---|
-| 0 | flow ids, one per packet in original order (§4.1) | `HAS_FIDS` |
-| 1 | timestamps (§4.4), original order | `COLUMNS` and not `LOCAL_META` |
-| 2 | captured lengths (§4.4), original order | same |
-| 3 | original-length deltas (§4.4), original order | same |
-| 4 | flow index (§4.2) | `HAS_INDEX` |
-| 5 | dedup chunk lengths (§4.3) | `DEDUP` |
-| 6 | address filters of the IP addresses of each block (§4.5) | `NO_INDEX_ADDRS` (encoder choice) |
+| 0 | flow ids, one per packet in original order (§4.1) | always |
+| 1 | flow index (§4.2) | always |
+| 2 | dedup chunk lengths (§4.3) | `DEDUP` |
 
 A stream that isn't present is empty (`clen = raw = 0`).
 
@@ -243,30 +218,22 @@ A stream that isn't present is empty (`clen = raw = 0`).
 ```text
 first_pos     uvarint   storage position of the block's first packet (§5)
 npkts         uvarint   packets in the block
-flow_start    uvarint   flow ids that may occur in the block: [flow_start, flow_end)
+flow_start    uvarint   flow positions that may occur in the block: [flow_start, flow_end)
 flow_end      uvarint
 streams       k × stream ref
 ```
 
-`k`, the number of streams per block, depends on the flags:
-
-| `COLUMNS` | `LOCAL_META` | `DEDUP` | k | streams, in order |
-|---|---|---|---:|---|
-| no | – | – | 1 | records |
-| yes | no | no | 3 | header lengths, headers, payloads |
-| yes | yes | no | 4 | header lengths, headers, payloads, metadata |
-| yes | no | yes | 4 | header lengths, headers, payloads, dedup refs |
-| yes | yes | yes | 5 | header lengths, headers, payloads, metadata, dedup refs |
+`k` is 4, or 5 with `DEDUP`: header lengths, headers, payloads, metadata,
+and with `DEDUP` dedup refs (§6).
 
 Block rules:
 - **Coverage:** blocks are contiguous in storage order, start at position
   0 and together cover all `npackets` positions.
-- **Flow range when `SORTED`:** the range holds the *flow positions*
-  (§5) of the block's first and last packet and everything in between. A
-  flow's position is its flow id, or its service rank with
-  `SERVICE_ORDER`. A flow larger than the block size spans consecutive
-  blocks, and then appears in the range of each of them.
-- **Flow range when not `SORTED`:** it is `[0, nflows)`.
+- **Flow range:** the range holds the *flow positions* (§5) of the block's
+  first and last packet and everything in between. A flow's position is
+  its flow id, or its service rank with `SERVICE_ORDER`. A flow larger than
+  the block size spans consecutive blocks, and then appears in the range of
+  each of them.
 
 ### Store entry (only with `DEDUP`)
 
@@ -313,7 +280,7 @@ decode(code):
 The encoder emits code 0 for a new flow (always `id == seen`), the MTF
 position + 1 when the id is in `recent`, and `16 + (seen − id)` otherwise.
 
-### 4.2 Flow index (global stream 4)
+### 4.2 Flow index (global stream 1)
 
 The flow index has one entry per flow id, stored as **10 sections**:
 sections 0–8 hold one field each for all flows in id order, section 9 a
@@ -323,8 +290,8 @@ list of exceptions. The stream starts with the byte lengths of sections
 | section | per flow | encoding |
 |---:|---|---|
 | 0 | family, protocol | `00` for the undissected flow; otherwise `04` or `06` (IPv4/IPv6), plus `0x80` if the flow's first packet was sent by endpoint `b`, followed by the IP protocol number (u8) |
-| 1 | initiator address | the address of the endpoint that sent the flow's first packet: 4 or 16 bytes, network order (keyed flows only); empty with `NO_INDEX_ADDRS` |
-| 2 | responder address | the other endpoint's address: 4 or 16 bytes; empty with `NO_INDEX_ADDRS` |
+| 1 | initiator address | the address of the endpoint that sent the flow's first packet: 4 or 16 bytes, network order (keyed flows only) |
+| 2 | responder address | the other endpoint's address: 4 or 16 bytes |
 | 3 | initiator port | u16 BE; 0 for protocols without ports |
 | 4 | responder port | u16 BE |
 | 5 | packets | uvarint |
@@ -338,14 +305,11 @@ list of exceptions. The stream starts with the byte lengths of sections
   of the flow's first packet instead, so each column holds one kind of
   value (client addresses and ephemeral ports, server addresses and
   service ports): without the `0x80` bit the initiator is `a`, with it
-  `b`, and a reader swaps them back. Writers set the bit only with the
-  `roles` delta coding (§2); without it every flow is stored in key order. With `NO_INDEX_ADDRS` the roles and
-  the key order are still those computed with the real addresses, and a
-  reader treats both addresses as all zeros (also for §5's service rank).
+  `b`, and a reader swaps them back.
 - **Timestamps:** in file units: `sec × unit + fraction`, with unit 10⁶ or
   10⁹. *First* and *last* are the timestamps of the flow's first and last
-  packet in original order. With `FLOW_CTX`, the first timestamp is also
-  the starting point of the flow's timestamp column (§4.4).
+  packet in original order. The first timestamp is also the starting point
+  of the flow's timestamps in the metadata (§4.4).
 - **Earliest and latest time.** A flow's earliest and latest packet
   timestamp are its first and last timestamp, unless the flow is listed in
   section 9. Section 9 lists exactly the flows where they differ (time
@@ -359,7 +323,7 @@ list of exceptions. The stream starts with the byte lengths of sections
   Filters on flow times (`start`, `end`, `duration`, and `time` when it
   decides which blocks to read) use the earliest and latest time.
 
-### 4.3 Dedup chunk lengths (global stream 5)
+### 4.3 Dedup chunk lengths (global stream 2)
 
 One uvarint per chunk id, in id order: the chunk's length in bytes. A
 chunk's position inside its store block is the sum of the lengths of the
@@ -367,49 +331,41 @@ preceding chunks in that store block.
 
 ### 4.4 Metadata: timestamps, captured lengths, original lengths
 
-Three columns, each holding one value per packet:
+Each block has one metadata stream with three columns, one value per packet
+of the block, in the block's **storage** order:
 - **timestamps:**
-  - with `FLOW_CTX` and without `TS_SPLIT`: per packet, uvarint
-    `(t − ref) mod 2⁶⁴`, with `t = sec × unit + fraction`. `ref` is the
-    timestamp of the previous packet *of the same flow* in this column
-    (same order and restart rule as below), or, for the flow's first
-    packet in the column, the flow's first timestamp from the flow index
-    (§4.2). A reader computes `t = (ref + v) mod 2⁶⁴`. A backwards step in
-    time wraps around and costs a 10-byte varint; every other step needs
-    no sign bit.
-  - otherwise without `TS_SPLIT`: per packet, ivarint `t − t_prev`, with
-    `t = sec × unit + fraction` and `t_prev` starting at 0. A reader
-    restores `sec = t / unit` and `fraction = t mod unit`.
-  - with `TS_SPLIT` (with or without `FLOW_CTX`): per packet, ivarint
-    `sec − sec_prev` followed by uvarint `fraction`. The encoder sets `TS_SPLIT` when any fraction is
-    ≥ unit, which can't be represented in `t`.
+  - without `TS_SPLIT`: per packet, uvarint `(t − ref) mod 2⁶⁴`, with
+    `t = sec × unit + fraction`. `ref` is the timestamp of the previous
+    packet of the same flow in this block, or, for the flow's first packet
+    in the block, the flow's first timestamp from the flow index (§4.2). A
+    reader computes `t = (ref + v) mod 2⁶⁴`. A backwards step in time wraps
+    around and costs a 10-byte varint; every other step needs no sign bit.
+    (A flow's packets come in one run within a block, §5, so a reader only
+    keeps the current flow's previous time.)
+  - with `TS_SPLIT`: per packet, ivarint `sec − sec_prev` (`sec_prev`
+    starting at 0 in every block) followed by uvarint `fraction`. The
+    encoder sets `TS_SPLIT` when any fraction is ≥ unit, which can't be
+    represented in `t`.
 - **captured lengths:** uvarint caplen per packet.
 - **original lengths:** ivarint `orig_len − caplen` per packet (usually 0).
 
-They are stored in one of two layouts:
-- **Global** (`COLUMNS` without `LOCAL_META`): global streams 1, 2, 3, in
-  **original** packet order.
-- **Local** (`LOCAL_META`): one stream per block, in that block's
-  **storage** order, with deltas (and, with `FLOW_CTX`, the per-flow
-  references) restarting for each block:
+```text
+ts_len     uvarint
+cap_len    uvarint
+ts         ts_len bytes   (the timestamp column)
+cap        cap_len bytes  (the captured-length column)
+olen       the rest       (the original-length column)
+```
 
-  ```text
-  ts_len     uvarint
-  cap_len    uvarint
-  ts         ts_len bytes   (the timestamp column)
-  cap        cap_len bytes  (the captured-length column)
-  olen       the rest       (the original-length column)
-  ```
+### 4.5 Address filter (directory)
 
-### 4.5 Address filters (directory and global stream 6)
+The address filter in the directory (§3) answers "might address X occur in
+this capture?" with no false negatives, so a search can rule out an archive
+without decompressing anything. It lists the two addresses of every flow
+key (§8.3); packets without a key contribute none. An archive may have no
+filter (`filter_len` 0); a reader then answers from the flow index.
 
-An address filter answers "might address X occur here?" with no false
-negatives. The filter in the directory (§3) covers the whole capture;
-global stream 6 holds one filter per block, in block order, each for the
-addresses of that block's packets. Both list the two addresses of every
-flow key (§8.3); packets without a key contribute none.
-
-The filters are binary fuse filters (Graf & Lemire, *Binary Fuse Filters:
+The filter is a binary fuse filter (Graf & Lemire, *Binary Fuse Filters:
 Fast and Smaller Than Xor Filters*, 2022), 3-wise, with `b`-bit
 fingerprints:
 
@@ -448,74 +404,67 @@ seglog = ⌊ln n / ln 3.33 + 2.25⌋ (at most 18), capacity =
 round(n × max(1.125, 0.875 + 0.25 × ln 10⁶ / ln n)), S = max(1,
 ⌈capacity / L⌉ − 2); peel the 3-hypergraph, retrying with seed + 1 (and
 after every 8 failures one more segment) until it peels. This takes about
-1.125 × b bits per address for large n. Defaults: b = 8 for the capture's
-filter (0.39% false positives), b = 4 for the per-block filters (6.25%; the
-capture's filter has already ruled out absent addresses, so a false
-positive there costs one block read).
+1.125 × b bits per address for large n.
+
+*Encoder choice, size.* pzip builds the filter with b = 16 and keeps the
+widest b from 16 down to 4 whose encoded filter is at most 0.1% of the
+archive written before the directory; if not even b = 4 fits (6.25% false
+positives), the archive has no filter. Keeping each slot's low `b'` bits of
+a b-bit filter gives exactly the filter the construction builds with `b'`:
+seeds, segments and peeling don't depend on b, and the slots are XORs of
+fingerprints.
 
 ---
 
 ## 5. Packet order and blocks
 
-**Storage order.** Packets are stored in blocks in *storage order*:
-- **with `SORTED`:** packets sorted by the position `pos(f)` of their
-  flow, ties kept in original order, so storage order is a stable counting
-  sort of the flow-id column:
-  ```text
-  start[p]  = number of packets whose flow position is < p
-  for i in 0 .. npackets-1 (original order):
-      order[start[pos(fid[i])]++] = i
-  ```
-  - **Without `SERVICE_ORDER`,** `pos(f) = f`: flows in order of first
-    appearance. A reader needs only global stream 0.
-  - **With `SERVICE_ORDER`,** `pos(f)` is the flow's *service rank*: its
-    index after sorting all flow ids by this key, which a reader computes
-    from the flow index (§4.2):
-    1. undissected flow (no key) last;
-    2. IP protocol;
-    3. service port: `port b` if `port b < port a`, else `port a`;
-    4. IP version (IPv4 first);
-    5. the address of the endpoint with that port, as 16 bytes (IPv4 in
-       the first 4, the rest zero), compared bytewise;
-    6. flow id.
+**Storage order.** Packets are stored in blocks in *storage order*: sorted
+by the position `pos(f)` of their flow, ties kept in original order, so
+storage order is a stable counting sort of the flow-id column:
+```text
+start[p]  = number of packets whose flow position is < p
+for i in 0 .. npackets-1 (original order):
+    order[start[pos(fid[i])]++] = i
+```
+- **Without `SERVICE_ORDER`,** `pos(f) = f`: flows in order of first
+  appearance.
+- **With `SERVICE_ORDER`,** `pos(f)` is the flow's *service rank*: its
+  index after sorting all flow ids by this key, which a reader computes
+  from the flow index (§4.2):
+  1. undissected flow (no key) last;
+  2. IP protocol;
+  3. service port: `port b` if `port b < port a`, else `port a`;
+  4. IP version (IPv4 first);
+  5. the address of the endpoint with that port, as 16 bytes (IPv4 in
+     the first 4, the rest zero), compared bytewise;
+  6. flow id.
 
-    Flows of the same service (all DNS, all HTTP to one server) are then
-    stored next to each other. Nothing extra is stored.
-- **without `SORTED`:** storage order is the original order.
+  Flows of the same service (all DNS, all HTTP to one server) are then
+  stored next to each other. Nothing extra is stored.
 
 *Encoder choice, block cutting.* Packets are walked in storage order,
-accumulating `caplen + 16` per packet:
-- With `SORTED`, a block is closed before a new flow when that flow would
-  push the block past `--block-size` (default 16 MiB), and also closed
-  inside a flow once the block reaches the block size.
-- Without `SORTED`, a block is closed whenever it reaches the block size.
-- Block size 0 means a single block.
+accumulating `caplen + 16` per packet. A block is closed before a new flow
+when that flow would push the block past the block size (default 16 MiB),
+and also closed inside a flow once the block reaches the block size. Block
+size 0 means a single block.
 
 ---
 
 ## 6. Per-block streams
 
-### 6.1 Without `COLUMNS`: records
-
-The block's packets in storage order, each as a pcap record in the
-original file's byte order:
-- a 16-byte record header: `ts_sec`, `ts_frac`, `caplen`, `orig_len`
-- the captured bytes, **after** the transforms in §7
-
-### 6.2 With `COLUMNS`
+### 6.1 Streams
 
 | stream | content |
 |---|---|
 | header lengths | per packet, in storage order: uvarint `h`, the length of the header part (`hdr_len` from §8, at most caplen) |
-| headers | the first `h` bytes of every packet, concatenated in storage order, **after** the transforms in §7. With `HDR_GROUPED` these rows are rearranged as in §6.4 |
-| payloads | the remaining `caplen − h` bytes of every packet, concatenated. With `DEDUP` this is the *stripped* payload stream (§6.3). The transforms never touch payload bytes |
-| metadata | §4.4, local layout (only with `LOCAL_META`) |
-| dedup refs | §6.3 (only with `DEDUP`) |
+| headers | the first `h` bytes of every packet, **after** the transforms in §7, rearranged as in §6.3 |
+| payloads | the remaining `caplen − h` bytes of every packet, concatenated in storage order. With `DEDUP` this is the *stripped* payload stream (§6.2). The transforms never touch payload bytes |
+| metadata | §4.4 |
+| dedup refs | §6.2 (only with `DEDUP`) |
 
-A packet's caplen comes from the metadata: local, or global indexed by
-original index.
+A packet's caplen comes from the metadata.
 
-### 6.3 Dedup
+### 6.2 Dedup
 
 The payload stream of a block is the concatenation of its packets' payload
 parts. With `DEDUP`, byte ranges ("chunks") of this stream that also occur
@@ -550,11 +499,10 @@ out += stripped[pos ..]
 
 ---
 
-### 6.4 Header stream layout (`HDR_GROUPED`)
+### 6.3 Header stream layout
 
-With `HDR_GROUPED`, a block's header stream holds the same bytes as in
-§6.2 (the *rows*: each packet's first `h` bytes, in storage order), in a
-different order. A reader decodes the whole header-length stream first,
+A block's header stream holds the *rows* (each packet's first `h` bytes,
+in storage order) in a different order. A reader decodes the whole header-length stream first,
 then undoes the reordering.
 
 **Groups.** The packets of the block are grouped by header length `h`.
@@ -582,9 +530,8 @@ A group of length 0 has 0 fields.
 the group's first packet: destination MAC, source MAC, the link header up
 to IP, every IPv4/IPv6 header field, IP options as one field, every TCP or
 UDP header field, TCP options with the timestamps option's TSval and TSecr
-as separate fields. pzip writes mode 1 by default and mode 0 with
-`--header-layout groups`; without `HDR_GROUPED` (`--header-layout rows`)
-the header stream is as in §6.2. Readers accept either mode in any block.
+as separate fields. pzip writes mode 1, and mode 0 only for an empty header
+stream. Readers accept either mode in any block.
 
 ## 7. Per-packet transforms
 
@@ -598,16 +545,15 @@ changes the key; the decoder replaces it with the key from the flow index.
 
 **Order of application:**
 - **Encode:** checksum transform, then delta transform, then address
-  transform (§7.3, or §7.4 with `NO_INDEX_ADDRS`). All three use the
-  dissection of the original packet.
-- **Decode:** dissect the stored packet; inverse address transform (§7.3 or §7.4),
+  transform (§7.3). All three use the dissection of the original packet.
+- **Decode:** dissect the stored packet; inverse address transform (§7.3),
   which also yields the real flow key and direction; inverse delta
   transform (§7.2); inverse checksum transform (§7.1). The last two use the
   dissection with the real key and direction.
 
 No transform applies to a packet without a flow key (§8).
 
-### 7.1 Checksum rank coding (`CHECKSUM`)
+### 7.1 Checksum rank coding
 
 Each checksum field is replaced by its *rank* among predicted values.
 
@@ -647,7 +593,7 @@ decode(x): if x < k: return u[x]
 Valid checksums become 0 and offload placeholders become 1. Any other
 value, including corrupt or truncated checksums, round-trips exactly.
 
-### 7.2 Delta coding (`DELTA`)
+### 7.2 Delta coding
 
 **State.** Kept per flow key and direction, and reset at the start of every
 block, so each block decodes independently. For a packet in direction `d`,
@@ -659,25 +605,20 @@ block, so each block decodes independently. For a packet in direction `d`,
 - `win`: u16, initially 0
 - `ipid`: u16, initially 0
 - `tsval`, `tsecr`: u32 or *none*, initially none
-- `ts_time`: u64, initially 0; `ts_base`: (u32, u64) or *none*, initially none
 - `mac`: 12 bytes or *none*, initially none
 
-`t` is the packet's timestamp in file units (`sec × unit + fraction`, §4.4),
-which the decoder knows before it undoes the transform, and
-`min_base = unit / 50` (20 ms).
+A flow's packets come in one run within a block (§5), so a reader only
+keeps the state of the current flow: when a packet's key differs from the
+previous keyed packet's, the state of every other flow is dropped.
 
 Below, "store `x − p`" means: replace the big-endian field `x` by
 `x − p` (wrapping), then update the state with the original `x`.
 Decoding adds instead of subtracting and updates the state with the
 restored value. Each step applies only if the field's bytes were captured
-(offset + width ≤ caplen) and its bit of the delta coding (§2, in
-brackets) is set. A TCP field whose bit is clear stays as it is, but the
-state is still updated with its value, so the other predictions do not
-change; steps 0–2 and the window have no state used elsewhere and are
-skipped entirely.
+(offset + width ≤ caplen).
 
 **Per packet, in storage order:**
-0. **Length fields** [`len`]. `swap(o, L)`: if the u16 at `o` equals `L`, store 0;
+0. **Length fields.** `swap(o, L)`: if the u16 at `o` equals `L`, store 0;
    if it is 0, store `L`; otherwise leave it. Skip if `L` > 65535 or the
    field was not captured. Applying it twice restores the field, so the
    decoder does the same. The lax IP parser reads 0 as "the captured
@@ -688,53 +629,41 @@ skipped entirely.
    - UDP (no `tcp`, protocol 17, `port_off` present and the L4 payload
      end ≥ `port_off` + 8): `swap(port_off + 4, L4 payload end − port_off)`,
      the payload end being the end of the IP payload (§8.3).
-1. **MAC addresses** [`mac`] (`mac_off`, 12 bytes: destination, then source):
+1. **MAC addresses** (`mac_off`, 12 bytes: destination, then source):
    the prediction `p` is `st.mac`; else `peer.mac` with its two 6-byte
    halves swapped; else 12 zero bytes. Store `bytes XOR p`; then `st.mac`
    = the original 12 bytes.
-2. **IPv4 identification** [`ipid`] (`ipid_off`): store `id − ipid`.
+2. **IPv4 identification** (`ipid_off`): store `id − ipid`.
 3. **TCP** (if the 8 bytes from `seq_off` were captured; otherwise stop
    here):
-   - **sequence number** [`seq`]: the prediction is `st.next_seq` if `st.tcp`,
+   - **sequence number:** the prediction is `st.next_seq` if `st.tcp`,
      else `peer.ack` if `peer.tcp`, else 0. Store `seq − prediction`; then
      `next_seq = seq + payload_len + SYN + FIN`, where `payload_len` is the
      L4 payload length declared by the IP header (§8.2) and SYN/FIN are 1
      if the flag is set in the TCP flags byte (header offset 13). If
      `st.ends` is empty or its first entry differs from `next_seq`, insert
      `next_seq` at its front and keep at most 4 entries.
-   - **acknowledgement number** [`ack-rank`]: the candidates are
-     `e − st.ack` for each `e` in `peer.ends`, in order. Store
-     `rank(ack − st.ack)` with the rank code of §7.1 on u32. Without
-     `ack-rank` but with [`ack`]: store `ack − st.ack`. Either way, then
-     `st.ack` = the original ack.
+   - **acknowledgement number:** the candidates are `e − st.ack` for each
+     `e` in `peer.ends`, in order. Store `rank(ack − st.ack)` with the rank
+     code of §7.1 on u32; then `st.ack` = the original ack.
    - set `st.tcp = true`.
-   - **window** [`win`] (if the 2 bytes at `seq_off` + 10 were captured): store
+   - **window** (if the 2 bytes at `seq_off` + 10 were captured): store
      `window − st.win`.
 4. **TCP timestamps option** (`ts_off`, 8 bytes: TSval, then TSecr):
-   - **TSval** [`ts` or `ts-clock`]: with `ts-clock`, if `st.tsval` and
-     `st.ts_base` = (`bv`, `bt`) are set, let
-     `last = st.tsval`, `dv = (last − bv)` as a signed 32-bit value and
-     `dt = st.ts_time − bt` (0 if negative). If `dt ≥ max(min_base, 1)`
-     and `dv ≥ 0`, the prediction is
-     `last + floor((2 · (t − st.ts_time) · dv + dt) / (2 · dt))` (exact
-     integer arithmetic, at least 128 bits, then wrapping to u32): the
-     elapsed time at the rate the direction's clock has ticked since its
-     first TSval, rounded half up. Otherwise (or without `ts-clock`) the
-     prediction is `last`.
-     Without `st.tsval` it is `peer.tsecr`, else 0. Store
-     `TSval − prediction`; then `st.ts_base` = (TSval, `t`) if it was
-     none, `st.tsval` = TSval and `st.ts_time = t`.
-   - **TSecr** [`ts`]: the prediction is `peer.tsval`, else `st.tsecr`,
-     else 0. Store `TSecr − prediction`.
-5. **SACK option** [`sack`] (`sack`, `n` blocks of two u32 edges): for each block
-   whose 8 bytes were captured, in order: store `left − st.ack`, then
-   `right − left` (with the original left edge).
+   - **TSval:** the prediction is `st.tsval`; without it `peer.tsecr`, else
+     0. Store `TSval − prediction`; then `st.tsval` = TSval.
+   - **TSecr:** the prediction is `peer.tsval`, else `st.tsecr`, else 0.
+     Store `TSecr − prediction`.
+5. **TCP SACK option** (`sack_off`, `n` blocks of 8 bytes: left edge,
+   then right edge): for each block whose 8 bytes were captured, in order,
+   store `left − st.ack` (the ack as updated in step 3), then
+   `right − left`.
 
 A peer echoes the most recent TSval it received, so TSecr usually codes
-to 0; TSval ticks with the capture time, so it usually codes to 0 or ±1.
-SACK edges lie a few segments above the ack.
+to 0; TSval ticks with the sender's clock, so it codes to the ticks since
+the direction's previous packet.
 
-### 7.3 Addresses and ports (`FLOW_CTX` without `NO_INDEX_ADDRS`)
+### 7.3 Addresses and ports
 
 The flow index already holds both endpoints of every flow, so a packet's
 addresses and ports follow from its flow id and direction. For a packet
@@ -750,22 +679,6 @@ with a flow key, with `w` = 4 (IPv4) or 16 (IPv6) and `addr_off` and
   endpoint (`a`, port `a` if `dir` = 0, else `b`, port `b`) and the
   destination endpoint (the other one). The packet's flow key is that key
   and its direction `dir`.
-
-### 7.4 Ports only (`FLOW_CTX` with `NO_INDEX_ADDRS`)
-
-Without addresses in the index, the addresses stay in the packet, and only
-the ports are rebuilt from the flow index. For a packet with a flow key and
-`port_off` (§8.3), whose `2w` address bytes and 4 port bytes were
-captured, and whose source and destination address differ:
-- **Encode:** set the 4 port bytes to zero.
-- **Decode:** take the key of the packet's flow from the flow index; its IP
-  version and protocol must match the dissected packet's. Compare the
-  packet's source and destination address as 16-byte arrays (IPv4 in the
-  first 4 bytes, zero padded). If source < destination, the ports are
-  (`port a`, `port b`), else (`port b`, `port a`). The packet's flow key and
-  direction are then computed from its addresses and these ports (§8.3).
-
-Packets whose two addresses are equal keep their ports.
 
 ---
 
@@ -830,10 +743,10 @@ Further offsets, for packets with a flow key:
   is followed by a length byte, and the walk ends if the length is below 2
   or runs past the options. The first option with kind 8 and length 10
   gives `ts_off` = its offset + 2 (TSval, then TSecr).
-- **`sack`** (TCP only): in the same walk, the first option with kind 5
-  and a length of 10 or more with `length − 2` a multiple of 8 gives
-  `sack` = (its offset + 2, `(length − 2) / 8` blocks). The walk reads only
-  kinds and lengths, which no transform changes.
+- **`sack_off`, `n`** (TCP only, the same walk): the first option with
+  kind 5 and a length `L` ≥ 10 where `L − 2` is a multiple of 8 gives
+  `sack_off` = its offset + 2 and `n = (L − 2) / 8` blocks.
+  The walk reads only kinds and lengths, which no transform changes.
 
 **Flow key and direction.** The flow key is (IP version, protocol, `a`,
 port `a`, `b`, port `b`), where `(a, port a) ≤ (b, port b)` compares the
@@ -845,41 +758,32 @@ port. **Direction** is 0 if the packet's source is endpoint `a`, else 1.
 ## 9. Decoding algorithm
 
 ```text
-1. Read the head and check the magic and version. Read the footer and parse
-   the directory.
-2. If HAS_FIDS: decode the flow ids (§4.1).
-3. With a filter, FLOW_CTX or SERVICE_ORDER: decode the flow index (§4.2).
-   With a filter: if it cannot match given the directory's time span and
+1. Read the head and check the magic, version and flags. Read the footer
+   and parse the directory.
+2. With a filter: if it cannot match given the directory's time span and
    address filter (a required `host` certainly absent, a `time` window
-   outside the span), stop: the output
-   is the pcap global header alone.
-4. If SORTED: compute the storage order (§5); otherwise storage order =
-   original order. With a filter, evaluate it per flow and select the
-   blocks whose [flow_start, flow_end) contains the position of a matching
-   flow (without SORTED: all blocks). With global stream 6, also drop the blocks
-   whose address filter rules the filter out.
-5. If COLUMNS and not LOCAL_META: decode global streams 1–3 (§4.4).
-6. If DEDUP: decode global stream 5, read each selected block's refs, and
+   outside the span), stop: the output is the pcap global header alone.
+3. Decode the flow ids (§4.1) and the flow index (§4.2).
+4. Compute the storage order (§5). With a filter, evaluate it per flow and
+   select the blocks whose [flow_start, flow_end) contains the position of a
+   matching flow.
+5. If DEDUP: decode global stream 2, read each selected block's refs, and
    decompress the store blocks they reference.
-7. For each selected block, independently (in parallel if desired):
-     decompress its streams; if DEDUP, rebuild its payload stream (§6.3);
-     if HDR_GROUPED, decode all header lengths and restore the rows (§6.4)
+6. For each selected block, independently (in parallel if desired):
+     decompress its streams, each with its side's codec (§2); if DEDUP,
+     rebuild its payload stream (§6.2); decode all header lengths and
+     restore the rows (§6.3); decode the metadata (§4.4)
      for each storage position p in [first_pos, first_pos + npkts):
          i = order[p]
-         COLUMNS: h = next header length; caplen from metadata;
-                  data = next h header bytes + next (caplen - h) payload bytes
-         else:    parse the next record (§6.1)
-         if DELTA or CHECKSUM or FLOW_CTX:
-             dissect(data) (§8)
-             if FLOW_CTX: inverse address transform (§7.3), or with
-                          NO_INDEX_ADDRS the inverse port transform (§7.4),
-                          with the key of flow fid[i]; go on with the real
-                          key and direction
-             if DELTA:    inverse delta (§7.2) with the packet's timestamp,
-                          state per block
-             if CHECKSUM: inverse checksum (§7.1)
+         h = next header length; caplen from the metadata
+         data = next h header bytes + next (caplen - h) payload bytes
+         dissect(data) (§8)
+         inverse address transform (§7.3) with the key of flow fid[i]; go on
+             with the real key and direction
+         inverse delta (§7.2), state per block
+         inverse checksum (§7.1)
          packet i = (ts, orig_len, data)
-8. Write the pcap global header, then the packets in original order
+7. Write the pcap global header, then the packets in original order
    (filtered: only those of matching flows). Without a filter, append the
    trailer. The result is byte-identical to the input.
 ```
@@ -902,7 +806,7 @@ it, and where it is specified. Figures are from `bench/EXPERIMENTS.md`
 | Packets belong to conversations: the same 5-tuple, similar headers, payloads that continue each other | Packets are stored grouped by flow (bidirectional key), so a flow's headers repeat back to back and its payloads read like the reassembled stream | 5, 8.3 |
 | The original interleaving is determined by *which flow comes next*; new flows appear in order, and recently active flows are likely to recur | Flow ids are numbered by first appearance, so a new flow is always code 0; known flows are coded by move-to-front position. The storage order is rebuilt from this column alone, with no stored permutation | 4.1, 5 |
 | A flow has two directions with mirrored endpoints | One canonical key per flow; direction 0/1 is derived by comparing the endpoints, never stored separately | 8.3 |
-| The port (usually the lower one) identifies the service; flows of one service look alike | Optionally, flows are stored grouped by service (`SERVICE_ORDER`), derived from the index; this mostly helps queries by service, which then read few blocks | 5 |
+| The port (usually the lower one) identifies the service; flows of one service look alike | Optionally, flows are stored grouped by service (`SERVICE_ORDER`, the `archive` profile), derived from the index: 8% smaller telescope archives, and queries by service read few blocks | 5 |
 
 Separating headers from payloads (columns) was worth −33% on the tap, the
 predictions below a further −24% relative; sorting by flow alone only −3%,
@@ -912,22 +816,22 @@ since xz's window already reaches across interleaved packets.
 
 | observation | how pzip uses it | § |
 |---|---|---|
-| A header's length determines its layout (Ethernet + IPv4 + TCP with or without options, + UDP, ...) | Header rows are grouped by length and stored as field columns (each field of all packets together) | 6.4 |
+| A header's length determines its layout (Ethernet + IPv4 + TCP with or without options, + UDP, ...) | Header rows are grouped by length and stored as field columns (each field of all packets together) | 6.3 |
 | TCP sequence numbers advance by exactly the bytes sent (+1 for SYN and FIN); a direction's first sequence number is what the peer last acknowledged | Seq is stored as its difference from the prediction: almost always 0 | 7.2 |
 | An ack acknowledges the end of one of the peer's latest segments: the latest near the receiver, an earlier one near the sender | Stored as its rank among the peer's last four segment ends (relative to the previous ack); other values as the difference from the previous ack (FIRST headers −6%, synthetic −23%) | 7.2 |
 | IPv4 ids and receive windows change by small, repetitive steps within a direction | Stored as the difference from the previous value in that direction (window: −7% headers on the tap) | 7.2 |
-| The TCP timestamps option: TSval ticks with the sender's clock; TSecr echoes the peer's latest TSval | TSval predicted from the previous one plus the elapsed capture time at the direction's own clock rate, TSecr from the peer's TSval: usually 0 (−13% header stream on FIRST samples, a further −4% from the clock rate) | 7.2, 8.3 |
-| SACK blocks name sequence numbers just above the ack | Left edge relative to the ack, right edge relative to the left: block lengths instead of absolute numbers (−32% header stream on the tap) | 7.2, 8.3 |
+| The TCP timestamps option: TSval ticks with the sender's clock; TSecr echoes the peer's latest TSval | TSval predicted from the previous one, TSecr from the peer's TSval: usually 0 (−13% header stream on FIRST samples). Version 6 also scaled TSval by the elapsed capture time, which changed no capture's archive by more than 0.01%, so version 7 dropped it | 7.2, 8.3 |
+| TCP SACK blocks hold absolute sequence numbers just above the ack | left edge from the ack, right edge from the left: −19% archive on the honeypot tap (zstd 12), where loss makes SACK common; nothing where SACK is rare | 7.2, 8.3 |
 | IP and UDP length fields repeat what the captured length already says | Swapped with 0 when they match, which dissection reads the same way | 7.2 |
 | A flow direction always crosses the same link: the same two MAC addresses, swapped in the other direction | MACs XORed with the previous frame's, or the peer's swapped: zeros | 7.2 |
 | Checksums are functions of the rest of the packet; captures from the sending host carry the transmit-offload placeholder (the folded pseudo-header sum) instead | Checksums are replaced by their rank among the recomputed value and the placeholder: valid → 0, offload → 1, anything else still exact (−33% on the tap, where 69% of TCP checksums were placeholders) | 7.1 |
-| A packet's addresses and ports are already in the flow index | Addresses and ports are rebuilt from the index and the direction, which takes one byte (`FLOW_CTX`); without addresses in the index, only the ports, the direction following from the address order | 7.3, 7.4 |
+| A packet's addresses and ports are already in the flow index | Addresses and ports are rebuilt from the index and the direction, which takes one byte | 7.3 |
 
 ### 10.3 Record headers are predictable
 
 | observation | how pzip uses it | § |
 |---|---|---|
-| Within a flow, packets are close together in time; across flows, times jump | Timestamps are coded per flow, as the step from the flow's previous packet; a flow's first packet is anchored on the first timestamp the index already holds (`FLOW_CTX`) | 4.4 |
+| Within a flow, packets are close together in time; across flows, times jump | Timestamps are coded per flow, as the step from the flow's previous packet; a flow's first packet is anchored on the first timestamp the index already holds | 4.4 |
 | Time rarely goes backwards | Steps are unsigned with wrap-around: no sign bit for the usual case, one long varint for the rare backwards step | 4.4 |
 | Captures are rarely truncated by the snap length | The original length is stored as `orig_len − caplen`, almost always 0 | 4.4 |
 | The flow index, in flow-id order, holds similar values together | Stored column by column, first timestamps as differences, endpoints by role (initiator, responder) rather than by address order | 4.2 |
@@ -936,7 +840,7 @@ since xz's window already reaches across interleaved packets.
 
 | observation | how pzip uses it | § |
 |---|---|---|
-| The same object is often fetched more than once (images, scripts, updates), but blocks restart the coder's dictionary | Payloads are cut into content-defined chunks; chunks seen in two or more blocks are stored once in a shared store (`DEDUP`). On one FIRST capture, 16M blocks with dedup beat a single block by 3.4% | 6.3 |
+| The same object is often fetched more than once (images, scripts, updates), but blocks restart the coder's dictionary | Payloads are cut into content-defined chunks; chunks seen in two or more blocks are stored once in a shared store (`DEDUP`). On one FIRST capture, 16M blocks with dedup beat a single block by 3.4% | 6.2 |
 | Encrypted and already-compressed payload cannot be compressed further | Nothing in the format tries; it is coded as is. (`--strip-tls` is a lossy, opt-in exception that drops TLS application data before compression) | 2 |
 
 ### 10.5 Searching captures
@@ -945,7 +849,7 @@ since xz's window already reaches across interleaved packets.
 |---|---|---|
 | Most queries name a host, a port or a time window | The directory starts with the capture's time span and an address filter, so an archive is ruled out by reading a few bytes; blocks list the flows they hold, so a query decompresses only matching blocks | 3, 4.5, 5 |
 | A flow either matches a host/port query entirely or not at all | Query evaluation is per flow (all/none/some), and per packet only where needed (`time`) | 4.2 |
-| Network telescopes see huge numbers of distinct addresses and ports, one packet per flow, so the index grows to half the archive | The addresses can be left out of the index (`NO_INDEX_ADDRS`), with per-block address filters to find a host's blocks | 4.2, 4.5 |
+| Network telescopes see huge numbers of distinct addresses, one packet per flow, so the index grows to half the archive | Leaving addresses out of the index (versions 5–6) made archives larger, not smaller: without flow context the addresses stay in every packet. The address filter is sized to the archive instead, and left out where it would not pay | 4.2, 4.5 |
 
 ### 10.6 What keeps it lossless
 
@@ -964,6 +868,7 @@ and protocols other than TCP and UDP everything beyond the IP header.
 
 | version | change |
 |---:|---|
+| 7 | First final version: what earlier versions made optional is always applied (flow order or service order, flow ids and the full flow index, separate streams with per-block metadata and field-column headers, checksum ranks, flow context and every prediction), and the flags `SORTED`, `COLUMNS`, `DELTA`, `HAS_FIDS`, `HAS_INDEX`, `LOCAL_META`, `CHECKSUM`, `FLOW_CTX`, `HDR_GROUPED` and `NO_INDEX_ADDRS` are gone, with the delta-coding field (the head shrinks to 31 bytes). The TSval clock-rate prediction is dropped. Codecs: zstd and xz only, chosen separately for the header side and the payload side (`HEADER_XZ`, `PAYLOAD_XZ`); deflate and brotli are gone. Global streams: flow ids, flow index, dedup chunk lengths; per-block address filters are gone. The capture's address filter is sized to the archive |
 | 6 | `DELTA` also codes the IP and UDP length fields (swapped with 0 when they match the captured length), acks by rank among the peer's latest segment ends, the TCP window as a difference, TSval from the capture time at the direction's clock rate, and SACK edges relative to the ack. The flow index stores endpoints in the roles of the flow's first packet (flag `0x80` in section 0). The head gains the delta coding field (one bit per prediction, `--delta-coding`) |
 | 5 | `DELTA` also predicts MAC addresses, a direction's first sequence number (from the peer's ack) and the TCP timestamps option. New `FLOW_CTX` flag: addresses and ports are rebuilt from the flow index, and timestamps are coded per flow from each flow's first timestamp. Optional `SERVICE_ORDER` flag: flows stored grouped by service. `HDR_GROUPED`: header rows grouped by header length, optionally as field columns. Address filters (binary fuse filters) of IP addresses (in the directory and global stream 6) and `NO_INDEX_ADDRS`. The flow index gains section 9 (earliest/latest time exceptions). The codec field (bits 10 and 11) gains brotli |
 | 4 | dissection switched to etherparse. Malformed packets may dissect differently than in v3, so v3 archives are rejected. Adds the `ZSTD` codec flag |

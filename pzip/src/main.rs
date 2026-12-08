@@ -2,19 +2,20 @@
 
 mod bench;
 
+mod memory;
+
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use libpzip::archive::{self, Archive, F_COLUMNS, F_DELTA, F_CHECKSUM, F_DEDUP, F_FLOW_CTX, F_SERVICE_ORDER, F_HDR_GROUPED, F_NO_INDEX_ADDRS, F_HAS_INDEX, F_LOCAL_META, F_SORTED, F_TLS_STRIPPED, FlowIndex, HeaderLayout, Options, PacketOrder, Strategy};
+use libpzip::archive::{self, Archive, Coder, F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, F_TS_SPLIT, G_CHUNKS, G_FIDS, G_INDEX, Options, PacketOrder, Side};
 use crate::bench::{BenchArgs, fmt_size};
 use libpzip::codec::{Codec, Trace, default_threads};
-use libpzip::delta::DeltaCoding;
 use libpzip::filter::{Expr, Match, format_time};
 use libpzip::bounded::{self, Bounds, Part};
 use libpzip::pcap::{Capture, PcapFile, PcapView};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "pzip", version, about = "Flow-aware pcap compression on top of xz")]
+#[command(name = "pzip", version, about = "Flow-aware pcap compression on top of zstd and xz")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -70,11 +71,12 @@ enum Cmd {
         filter: Option<String>,
         #[arg(short = 'j', long)]
         threads: Option<usize>,
-        /// Memory bound (e.g. 512M): peak resident memory stays below it, sorting on disk when
-        /// the output does not fit.
+        /// Memory bound (e.g. 512M), lowering the default: 80% of the available memory (see
+        /// docs/GUIDE.md, Memory).
         #[arg(short = 'M', long, value_parser = parse_size)]
         memory: Option<usize>,
-        /// Where -M puts its temporary files (removed when done). Default: next to the output.
+        /// Where temporary files go when the output does not fit in memory (removed when done).
+        /// Default: next to the output.
         #[arg(long, value_name = "DIR")]
         tmp_dir: Option<PathBuf>,
     },
@@ -105,24 +107,24 @@ enum Cmd {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
-    /// Benchmark every compression technique, per codec, against each codec alone on the given pcaps.
+    /// Benchmark pzip's packet orders and block sizes, per codec, against each codec alone on the given pcaps.
     Bench {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
         /// Timed repetitions per measurement (median and best are reported).
         #[arg(short, long, default_value_t = 5)]
         runs: usize,
-        /// Codecs to compare, as NAME[:LEVEL] (xz, zstd, brotli, deflate; level default: the codec's own).
+        /// Codecs to compare, as NAME[:LEVEL] (xz, zstd; level default: the codec's own).
         /// Repeatable or comma-separated. Every variant runs with each.
         #[arg(short, long, value_delimiter = ',', default_value = "xz:6,zstd:12", value_parser = parse_codec_spec)]
         codec: Vec<(Codec, u32)>,
-        /// Only run variants whose name starts with one of these (e.g. plain,indexed@16M,telescope).
+        /// Only run variants whose name starts with one of these (e.g. plain,flows@16M,services).
         #[arg(long, value_delimiter = ',')]
         variants: Vec<String>,
         /// Threads for pzip variants. Default 1 for a fair comparison with the single-threaded plain codecs.
         #[arg(short = 'j', long, default_value_t = 1)]
         threads: usize,
-        /// Block sizes for the indexed variants.
+        /// Block sizes, besides a single block.
         #[arg(long, value_delimiter = ',', default_value = "1M,4M,16M,64M", value_parser = parse_size)]
         block_sizes: Vec<usize>,
         /// Filter queries to time (default: busiest host and one mid-sized flow). Repeatable.
@@ -139,34 +141,29 @@ enum Cmd {
         output: PathBuf,
         #[arg(long, value_enum, default_value_t = OrderArg::Flows)]
         order: OrderArg,
-        #[arg(long, value_parser = parse_delta_coding, default_value = "all")]
-        delta_coding: DeltaCoding,
-        #[arg(long)]
-        no_checksum: bool,
-        #[arg(long)]
-        no_flow_ctx: bool,
-        #[arg(long, value_enum, default_value_t = HeaderLayoutArg::Columns)]
-        header_layout: HeaderLayoutArg,
-        #[arg(long, value_enum, default_value_t = IndexArg::Full)]
-        index: IndexArg,
     },
 }
 
 /// Compression options shared by `compress` and `merge`.
 #[derive(clap::Args)]
 struct CompressArgs {
-    /// Compression level: xz 0-9, deflate 0-9, zstd 1-22, brotli 0-11. Default: the profile's
-    /// level, or the codec's own (xz 6, deflate 6, zstd 19, brotli 11) when -c picks another codec.
-    /// xz 7-9 give the same output as 6: pzip sizes the dictionary to each stream.
-    #[arg(short, long, value_parser = clap::value_parser!(u32).range(0..=22))]
-    level: Option<u32>,
-    /// LOSSY: zero and truncate TLS application data, keeping handshakes.
-    #[arg(long)]
-    strip_tls: bool,
-    /// Preset; the options below override it. default: zstd 12. telescope: no IP addresses in
-    /// the flow index (ports stay), per-block address filters, zstd 15. archive: xz -6, longer match search for headers.
+    /// Preset; the options below override it. default: zstd 9, flow order. ht (high throughput):
+    /// zstd 3, flow order. archive: xz -6 for every stream, service order (smallest).
     #[arg(short, long, value_enum, default_value_t = Profile::Default)]
     profile: Profile,
+    /// Codec for every stream (default: the profile's): zstd (fast, tunable) or xz (smallest).
+    #[arg(short, long, value_enum)]
+    codec: Option<CodecArg>,
+    /// Compression level for every stream: xz 0-9, zstd 1-22. Default: the profile's, or the
+    /// codec's own (xz 6, zstd 19) when -c picks another codec. xz 7-9 give the same output as 6:
+    /// pzip sizes the dictionary to each stream.
+    #[arg(short, long, value_parser = clap::value_parser!(u32).range(0..=22))]
+    level: Option<u32>,
+    /// Order of the flows: flows (order of first appearance; fastest) or services (grouped by
+    /// protocol, service port and server; smallest, and fast queries by service). Default: the
+    /// profile's.
+    #[arg(long, value_enum)]
+    order: Option<OrderArg>,
     /// Uncompressed bytes per independently decompressible block (e.g. 4M, 16M; 0 = one block).
     /// Default: 16M.
     #[arg(short, long, value_parser = parse_size)]
@@ -174,123 +171,66 @@ struct CompressArgs {
     /// Worker threads (default: all cores).
     #[arg(short = 'j', long)]
     threads: Option<usize>,
-    /// Memory bound (e.g. 512M, 2G): peak resident memory stays below it. The capture is read
-    /// as a file and sorted on disk (in --tmp-dir) when it does not fit; the archive is the same
-    /// as without -M. Default: no bound (faster for captures that fit in memory).
+    /// LOSSY: zero and truncate TLS application data, keeping handshakes.
+    #[arg(long)]
+    strip_tls: bool,
+    /// Memory bound (e.g. 512M, 2G), lowering the default: 80% of the available memory (see
+    /// docs/GUIDE.md, Memory). Captures that do not fit are sorted on disk, in --tmp-dir; the archive is
+    /// the same either way.
     #[arg(short = 'M', long, value_parser = parse_size)]
     memory: Option<usize>,
-    /// Where -M puts its temporary files (removed when done). Default: next to the output.
+    /// Where temporary files go when the capture does not fit in memory (removed when done).
+    /// Default: next to the output.
     #[arg(long, value_name = "DIR")]
     tmp_dir: Option<PathBuf>,
-    /// Coder for all streams (default: the profile's, zstd): zstd (fast, tunable), xz (smallest),
-    /// brotli or deflate.
-    #[arg(short, long, value_enum)]
-    codec: Option<CodecArg>,
-    /// Disable column splitting (benchmarking).
-    #[arg(long, hide = true)]
-    no_columns: bool,
-    /// Header predictions, as names joined by '+' (e.g. seq+ack+win), all or none: mac, ipid,
-    /// seq, ack, ack-rank, win, ts, ts-clock, sack, len, roles. See README, How it works.
-    #[arg(long, value_parser = parse_delta_coding, default_value = "all")]
-    delta_coding: DeltaCoding,
-    /// Keep timestamps/lengths as global columns instead of per block (benchmarking).
-    #[arg(long, hide = true)]
-    global_meta: bool,
-    /// Keep checksums verbatim instead of rank-coding them (benchmarking).
-    #[arg(long, hide = true)]
-    no_checksum: bool,
-    /// Do not move payload chunks that repeat across blocks into a shared store.
-    #[arg(long)]
-    no_dedup: bool,
-    /// Store addresses, ports and timestamps without the flow index as context (benchmarking).
-    #[arg(long, hide = true)]
-    no_flow_ctx: bool,
-    /// Storage order of the packets: flows (grouped by flow, flows in order of first appearance),
-    /// services (flows grouped by service: protocol, service port, server) or arrival (as
-    /// captured). Default: flows.
-    #[arg(long, value_enum)]
-    order: Option<OrderArg>,
-    /// What the flow index holds: full (addresses and ports), ports (no IP addresses, for
-    /// captures with very many addresses such as network telescopes; `host` queries then use
-    /// per-block address filters) or none (no filtered reads). Default: the profile's.
-    #[arg(long, value_enum)]
-    index: Option<IndexArg>,
-    /// Fingerprint bits of the capture's address filter (in the directory, for `pzip search`):
-    /// false positives 2^-bits, about 1.125 × bits per address. Default 8 (0.39%); 0 = none.
-    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=16))]
-    filter_bits: Option<u8>,
-    /// Fingerprint bits of the per-block address filters, written with --index ports.
-    /// Default 4 (6.25% false positives, each costing one extra block read); 0 = none.
-    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=16))]
-    block_filter_bits: Option<u8>,
-    /// Layout of each block's header stream: columns (grouped by header length, then field by
-    /// field), groups (grouped by header length, packet by packet) or rows (packet by
-    /// packet, in storage order).
-    #[arg(long, value_enum, default_value_t = HeaderLayoutArg::Columns)]
-    header_layout: HeaderLayoutArg,
 }
 
 impl CompressArgs {
     /// Library options: the profile, overridden by the explicit options.
     fn options(&self) -> Result<Options> {
-        let base = match self.profile {
+        let mut opts = match self.profile {
             Profile::Default => Options::default(),
-            Profile::Telescope => Options::telescope(),
+            Profile::Ht => Options::high_throughput(),
             Profile::Archive => Options::archive(),
         };
-        let codec = self.codec.map_or(base.codec, Codec::from);
-        let level = self.level.unwrap_or(if codec == base.codec { base.level } else { codec.default_level() });
-        if level > codec.max_level() || (codec == Codec::Zstd && level == 0) {
-            bail!("level {level} is out of range for {codec:?}");
+        for side in [Side::Header, Side::Payload] {
+            let base = opts.coder(side);
+            let codec = self.codec.map_or(base.codec, Codec::from);
+            let level = self.level.unwrap_or(if codec == base.codec { base.level } else { codec.default_level() });
+            if level > codec.max_level() || (codec == Codec::Zstd && level == 0) {
+                bail!("level {level} is out of range for {codec:?}");
+            }
+            let c = Coder { codec, level };
+            match side {
+                Side::Header => opts.header = c,
+                Side::Payload => opts.payload = c,
+            }
         }
-        if codec == Codec::Xz && self.level.is_some_and(|l| l > 6) {
-            eprintln!("note: xz -{level} gives the same output as -6: pzip sizes the dictionary to each stream");
+        if self.level.is_some_and(|l| l > 6) && (opts.header.codec == Codec::Xz || opts.payload.codec == Codec::Xz) {
+            eprintln!("note: xz -{} gives the same output as -6: pzip sizes the dictionary to each stream", self.level.unwrap());
         }
-        let header_nice_len = base.header_nice_len;
-        let base = base.strategy;
-        let order = self.order.map_or(base.order, PacketOrder::from);
-        let index = self.index.map_or(base.index, FlowIndex::from);
-        if order == PacketOrder::Services && index == FlowIndex::None {
-            bail!("--order services needs a flow index: the order is recomputed from it");
+        if let Some(o) = self.order {
+            opts.strategy.order = o.into();
         }
-        if self.block_filter_bits.is_some() && index != FlowIndex::Ports {
-            bail!("--block-filter-bits only applies with --index ports");
+        if let Some(b) = self.block_size {
+            opts.strategy.block_size = b;
         }
-        Ok(Options {
-            strategy: Strategy {
-                order,
-                columns: !self.no_columns,
-                delta: self.delta_coding,
-                index,
-                block_size: self.block_size.unwrap_or(base.block_size),
-                local_meta: !self.global_meta,
-                checksum: !self.no_checksum,
-                dedup: !self.no_dedup,
-                flow_ctx: !self.no_flow_ctx,
-                header_layout: self.header_layout.into(),
-                filter_bits: self.filter_bits.unwrap_or(base.filter_bits),
-                block_filter_bits: self.block_filter_bits.unwrap_or(base.block_filter_bits),
-            },
-            level,
-            threads: self.threads.unwrap_or_else(default_threads),
-            tls_stripped: self.strip_tls,
-            codec,
-            header_nice_len,
-            memory_limit: self.memory.unwrap_or(0),
-        })
+        opts.threads = self.threads.unwrap_or_else(default_threads);
+        opts.tls_stripped = self.strip_tls;
+        Ok(opts)
     }
 }
 
 /// Presets for `compress --profile`.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Profile {
-    /// zstd 12, flow index with addresses, 16M blocks.
+    /// zstd 9, flow order, 16M blocks.
     Default,
-    /// Many addresses and ports (network telescopes): no addresses in the
-    /// flow index, per-block address filters, zstd 15.
-    Telescope,
-    /// Smallest archives for low-throughput archival: xz -6, with a longer match search for
-    /// header streams.
+    /// High throughput: zstd 3, flow order.
+    #[value(alias = "high-throughput")]
+    Ht,
+    /// Smallest archives for low-throughput archival: xz -6 for every stream (with a longer
+    /// match search for header streams), service order.
     Archive,
 }
 
@@ -299,7 +239,6 @@ enum Profile {
 enum OrderArg {
     Flows,
     Services,
-    Arrival,
 }
 
 impl From<OrderArg> for PacketOrder {
@@ -307,77 +246,29 @@ impl From<OrderArg> for PacketOrder {
         match o {
             OrderArg::Flows => PacketOrder::Flows,
             OrderArg::Services => PacketOrder::Services,
-            OrderArg::Arrival => PacketOrder::Arrival,
         }
     }
 }
 
-/// `--index`; maps onto `libpzip::archive::FlowIndex`.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum IndexArg {
-    Full,
-    Ports,
-    None,
-}
-
-impl From<IndexArg> for FlowIndex {
-    fn from(i: IndexArg) -> FlowIndex {
-        match i {
-            IndexArg::Full => FlowIndex::Full,
-            IndexArg::Ports => FlowIndex::Ports,
-            IndexArg::None => FlowIndex::None,
-        }
-    }
-}
-
-/// `--header-layout`; maps onto `libpzip::archive::HeaderLayout`.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum HeaderLayoutArg {
-    Columns,
-    Groups,
-    Rows,
-}
-
-fn parse_delta_coding(s: &str) -> Result<DeltaCoding, String> {
-    DeltaCoding::parse(s).map_err(|e| e.to_string())
-}
-
-impl From<HeaderLayoutArg> for HeaderLayout {
-    fn from(l: HeaderLayoutArg) -> HeaderLayout {
-        match l {
-            HeaderLayoutArg::Columns => HeaderLayout::Columns,
-            HeaderLayoutArg::Groups => HeaderLayout::Groups,
-            HeaderLayoutArg::Rows => HeaderLayout::Rows,
-        }
-    }
-}
-
-/// Coder for all streams (`-c`); maps onto `libpzip::codec::Codec`.
+/// Codec for every stream (`-c`); maps onto `libpzip::codec::Codec`.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum CodecArg {
     /// xz / LZMA2: best ratio.
     Xz,
-    /// zlib / deflate: much faster, weaker model and only a 32 KiB window.
-    #[value(alias = "gzip")]
-    Deflate,
-    /// Zstandard: tunable from deflate-like speed to near-xz ratios.
+    /// Zstandard: tunable from fast to near-xz ratios.
     Zstd,
-    /// Brotli: literals coded with context from the previous two bytes.
-    Brotli,
 }
 
 impl From<CodecArg> for Codec {
     fn from(c: CodecArg) -> Codec {
         match c {
             CodecArg::Xz => Codec::Xz,
-            CodecArg::Deflate => Codec::Deflate,
             CodecArg::Zstd => Codec::Zstd,
-            CodecArg::Brotli => Codec::Brotli,
         }
     }
 }
 
-/// "zstd:12", "xz", "gzip:6" for `pzip bench --codec`.
+/// "zstd:12", "xz" for `pzip bench --codec`.
 fn parse_codec_spec(s: &str) -> Result<(Codec, u32), String> {
     let (name, level) = s.split_once(':').map_or((s, None), |(n, l)| (n, Some(l)));
     let codec = Codec::from(CodecArg::from_str(name, true)?);
@@ -425,11 +316,15 @@ struct Compressed {
 /// Compress one pcap to `out`, written to a temporary file first and renamed,
 /// so an interrupted run never leaves a truncated archive. With `rm`, the
 /// archive is decompressed and compared with the original before the
-/// original is deleted.
-fn compress_file(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, rm: bool) -> Result<Compressed> {
-    if let Some(limit) = args.memory {
-        return compress_file_bounded(input, out, opts, args, rm, limit);
-    }
+/// original is deleted. Peak memory stays under `cap`: in memory if the
+/// capture fits, with on-disk sorts otherwise.
+fn compress_file(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, rm: bool, cap: usize) -> Result<Compressed> {
+    let size = std::fs::metadata(input).with_context(|| format!("reading {}", input.display()))?.len() as usize;
+    let Some(threads) = memory::compress_threads(size, opts, cap) else {
+        ensure!(!args.strip_tls, "{}: --strip-tls rewrites the capture in memory, which needs more than the memory bound of {} for this capture", input.display(), memory::mib(cap));
+        return compress_file_bounded(input, out, opts, args, rm, cap);
+    };
+    let opts = &Options { threads, memory_limit: cap, ..opts.clone() };
     let trace = Trace::new();
     // The capture is mapped, not read: packets are compressed straight from
     // the page cache. --strip-tls rewrites packets, so it works on a copy.
@@ -463,7 +358,13 @@ fn compress_file(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, 
     if rm {
         let data = archive::map_file(out)?;
         let ar = Archive::open(&data)?;
-        let same = ar.verify(&raw, ar.decode_jobs(opts.threads, opts.memory_limit, raw.len()))?;
+        let same = match memory::decompress_threads(&ar, opts.threads, cap, raw.len()) {
+            Some(threads) => ar.verify(&raw, threads)?,
+            None => {
+                drop(ar);
+                bounded::verify_file(out, input, &Bounds::new(cap, tmp_parent(&args.tmp_dir, out)), opts.threads)?
+            }
+        };
         ensure!(same, "{}: archive does not decompress to the original; original kept", input.display());
         drop(raw);
         std::fs::remove_file(input).with_context(|| format!("removing {}", input.display()))?;
@@ -480,9 +381,8 @@ fn tmp_parent(tmp_dir: &Option<PathBuf>, out: &Path) -> PathBuf {
     })
 }
 
-/// `compress_file` within a memory bound (`-M`).
+/// `compress_file` for a capture that does not fit in memory: on-disk sorts.
 fn compress_file_bounded(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, rm: bool, limit: usize) -> Result<Compressed> {
-    ensure!(!args.strip_tls, "--strip-tls cannot be combined with -M: it rewrites the capture in memory");
     let bounds = Bounds::new(limit, tmp_parent(&args.tmp_dir, out));
     let raw_len = std::fs::metadata(input).with_context(|| format!("reading {}", input.display()))?.len() as usize;
     let mut tmp = out.as_os_str().to_owned();
@@ -515,7 +415,7 @@ fn compress_file_bounded(input: &Path, out: &Path, opts: &Options, args: &Compre
 /// at the same relative path below it. Existing archives are skipped unless
 /// `force`. Failures are reported and the walk goes on; the result is an
 /// error if any file failed.
-fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &CompressArgs, rm: bool, force: bool) -> Result<()> {
+fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &CompressArgs, rm: bool, force: bool, cap: usize) -> Result<()> {
     // Collect first, so archives written during the walk are never visited.
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let mut entries = std::fs::read_dir(dir)
@@ -561,7 +461,7 @@ fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &Com
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
-        match compress_file(&input, &out, opts, args, rm) {
+        match compress_file(&input, &out, opts, args, rm, cap) {
             Ok(r) => {
                 println!("{}\t{} -> {} bytes\t{:.2}x", out.display(), r.raw, r.out, r.raw as f64 / r.out as f64);
                 done += 1;
@@ -603,17 +503,15 @@ fn main() -> Result<()> {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    // A memory bound counts resident memory, so freed buffers must go back
+    // The memory bound counts resident memory, so freed buffers must go back
     // to the system. glibc raises its mmap threshold after a large buffer is
     // freed and then serves later large buffers from the heap, which it
     // keeps; a fixed threshold returns them (the bounded paths free and
     // reallocate block-sized buffers all the time).
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    if std::env::args().any(|a| a == "-M" || a.starts_with("--memory") || (a.starts_with("-M") && a.len() > 2)) {
-        unsafe {
-            libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
-            libc::mallopt(libc::M_TRIM_THRESHOLD, 128 << 10);
-        }
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 << 10);
     }
     match Cli::parse().cmd {
         Cmd::Compress { input, output, keep, force, args } => {
@@ -622,11 +520,12 @@ fn main() -> Result<()> {
             }
             let rm = !keep && !args.strip_tls;
             let opts = args.options()?;
+            let cap = memory::cap(args.memory);
             if input.is_dir() {
-                compress_tree(&input, output.as_deref(), &opts, &args, rm, force)?;
+                compress_tree(&input, output.as_deref(), &opts, &args, rm, force, cap)?;
             } else {
                 let out = output.unwrap_or_else(|| with_pz(&input));
-                let r = compress_file(&input, &out, &opts, &args, rm)?;
+                let r = compress_file(&input, &out, &opts, &args, rm, cap)?;
                 eprintln!(
                     "{} -> {}: {} -> {} bytes ({:.2}x, {} packets){}",
                     input.display(),
@@ -639,49 +538,51 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::Merge { inputs, output, append, args } if args.memory.is_some() => {
-            let bounds = Bounds::new(args.memory.unwrap(), tmp_parent(&args.tmp_dir, &output));
-            let total: u64 = inputs.iter().map(|p| std::fs::metadata(p).map(|m| m.len())).sum::<std::io::Result<u64>>()?;
-            let mut tmp = output.as_os_str().to_owned();
-            tmp.push(".partial");
-            let tmp = PathBuf::from(tmp);
-            let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
-            let r = bounded::merge_files(&inputs, append, &args.options()?, &bounds, &mut w);
-            let r = r.and_then(|r| Ok(w.into_inner().map(|_| r).map_err(|e| e.into_error())?));
-            if r.is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-            let r = r?;
-            for d in &r.differs {
-                eprintln!("note: {}: {d}", output.display());
-            }
-            std::fs::rename(&tmp, &output).with_context(|| format!("renaming {} to {}", tmp.display(), output.display()))?;
-            eprintln!(
-                "{} archives ({} bytes) -> {}: {} bytes, {} packets{}",
-                inputs.len(),
-                total,
-                output.display(),
-                r.size,
-                r.packets,
-                if append { ", appended" } else { ", in timestamp order" }
-            );
-        }
         Cmd::Merge { inputs, output, append, args } => {
-            let data = inputs.iter().map(|p| read(p)).collect::<Result<Vec<_>>>()?;
-            let archives = data.iter().zip(&inputs).map(|(d, p)| Archive::open(d).with_context(|| p.display().to_string())).collect::<Result<Vec<_>>>()?;
-            let (out, packets) = archive::merge(&archives, append, &args.options()?)?;
-            write(&output, &out)?;
-            let total: usize = data.iter().map(Vec::len).sum();
-            eprintln!(
-                "{} archives ({} bytes) -> {}: {} bytes, {packets} packets{}",
-                inputs.len(),
-                total,
-                output.display(),
-                out.len(),
-                if append { ", appended" } else { ", in timestamp order" }
-            );
+            let opts = args.options()?;
+            let cap = memory::cap(args.memory);
+            let total: u64 = inputs.iter().map(|p| std::fs::metadata(p).map(|m| m.len())).sum::<std::io::Result<u64>>()?;
+            let raw = inputs.iter().map(|p| memory::raw_size(p).with_context(|| p.display().to_string())).sum::<Result<usize>>()?;
+            if memory::merge_fits(raw, &opts, cap) {
+                let data = inputs.iter().map(|p| read(p)).collect::<Result<Vec<_>>>()?;
+                let archives = data.iter().zip(&inputs).map(|(d, p)| Archive::open(d).with_context(|| p.display().to_string())).collect::<Result<Vec<_>>>()?;
+                let (out, packets) = archive::merge(&archives, append, &opts)?;
+                write(&output, &out)?;
+                eprintln!(
+                    "{} archives ({total} bytes) -> {}: {} bytes, {packets} packets{}",
+                    inputs.len(),
+                    output.display(),
+                    out.len(),
+                    if append { ", appended" } else { ", in timestamp order" }
+                );
+            } else {
+                let bounds = Bounds::new(cap, tmp_parent(&args.tmp_dir, &output));
+                let mut tmp = output.as_os_str().to_owned();
+                tmp.push(".partial");
+                let tmp = PathBuf::from(tmp);
+                let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+                let r = bounded::merge_files(&inputs, append, &opts, &bounds, &mut w);
+                let r = r.and_then(|r| Ok(w.into_inner().map(|_| r).map_err(|e| e.into_error())?));
+                if r.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                let r = r?;
+                for d in &r.differs {
+                    eprintln!("note: {}: {d}", output.display());
+                }
+                std::fs::rename(&tmp, &output).with_context(|| format!("renaming {} to {}", tmp.display(), output.display()))?;
+                eprintln!(
+                    "{} archives ({total} bytes) -> {}: {} bytes, {} packets{}",
+                    inputs.len(),
+                    output.display(),
+                    r.size,
+                    r.packets,
+                    if append { ", appended" } else { ", in timestamp order" }
+                );
+            }
         }
-        Cmd::Decompress { input, output, filter, threads, memory: Some(limit), tmp_dir } => {
+        Cmd::Decompress { input, output, filter, threads, memory, tmp_dir } => {
+            let trace = Trace::new();
             let expr = filter.as_deref().map(Expr::parse).transpose()?;
             let path = output.unwrap_or_else(|| match input.extension() {
                 Some(e) if e == "pz" => input.with_extension(""),
@@ -690,51 +591,29 @@ fn main() -> Result<()> {
             if path == input {
                 bail!("refusing to overwrite the input; pass -o");
             }
-            let bounds = Bounds::new(limit, tmp_parent(&tmp_dir, &path));
-            let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-            let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
-            let res = bounded::decompress_file(&input, &bounds, expr.as_ref(), threads.unwrap_or_else(default_threads), &mut |p| {
-                let b = match p {
-                    Part::Header(b) | Part::Record(b) | Part::Trailer(b) => b,
-                };
-                Ok(std::io::Write::write_all(&mut w, b)?)
-            })
-            .and_then(|stats| Ok(w.into_inner().map(|_| stats).map_err(|e| e.into_error())?))
-            .with_context(|| format!("writing {}", path.display()));
-            if res.is_err() {
-                let _ = std::fs::remove_file(&path);
-            }
-            let stats = res?;
-            eprintln!(
-                "{} -> {}: {} packets, read {}/{} blocks ({} compressed bytes)",
-                input.display(),
-                path.display(),
-                stats.packets_out,
-                stats.blocks_read,
-                stats.blocks_total,
-                stats.compressed_read
-            );
-        }
-        Cmd::Decompress { input, output, filter, threads, memory: None, .. } => {
-            let trace = Trace::new();
+            let cap = memory::cap(memory);
+            let threads = threads.unwrap_or_else(default_threads);
             // Mapped: a filtered read only touches the blocks it needs.
             let data = archive::map_file(&input)?;
-            trace.phase("map file");
             let ar = Archive::open(&data)?;
-            let expr = filter.as_deref().map(Expr::parse).transpose()?;
-            let path = output.unwrap_or_else(|| match input.extension() {
-                Some(e) if e == "pz" => input.with_extension(""),
-                _ => input.with_extension("pcap"),
-            });
-            if path == input {
-                bail!("refusing to overwrite the input; pass -o");
-            }
+            trace.phase("map file");
             let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
             let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
-            let res = ar
-                .decompress_to(expr.as_ref(), threads.unwrap_or_else(default_threads), &mut w)
-                .and_then(|stats| Ok(w.into_inner().map(|_| stats).map_err(|e| e.into_error())?))
-                .with_context(|| format!("writing {}", path.display()));
+            let res = match memory::decompress_threads(&ar, threads, cap, 0) {
+                Some(threads) => ar.decompress_to(expr.as_ref(), threads, &mut w),
+                None => {
+                    drop(ar);
+                    let bounds = Bounds::new(cap, tmp_parent(&tmp_dir, &path));
+                    bounded::decompress_file(&input, &bounds, expr.as_ref(), threads, &mut |p| {
+                        let b = match p {
+                            Part::Header(b) | Part::Record(b) | Part::Trailer(b) => b,
+                        };
+                        Ok(std::io::Write::write_all(&mut w, b)?)
+                    })
+                }
+            }
+            .and_then(|stats| Ok(w.into_inner().map(|_| stats).map_err(|e| e.into_error())?))
+            .with_context(|| format!("writing {}", path.display()));
             if res.is_err() {
                 // Do not leave a partial pcap behind.
                 let _ = std::fs::remove_file(&path);
@@ -796,10 +675,9 @@ fn main() -> Result<()> {
         Cmd::Bench { inputs, runs, codec, variants, threads, block_sizes, filter, out } => {
             bench::run(&BenchArgs { inputs, runs, codecs: codec, threads, block_sizes, variants, filters: filter, out_dir: out })?;
         }
-        Cmd::Explain { input, output, order, delta_coding, no_checksum, no_flow_ctx, header_layout, index } => {
+        Cmd::Explain { input, output, order } => {
             let pcap = PcapFile::parse(&read(&input)?)?;
-            let st = Strategy { order: order.into(), delta: delta_coding, checksum: !no_checksum, flow_ctx: !no_flow_ctx, header_layout: header_layout.into(), index: index.into(), ..Strategy::default() };
-            write(&output, &libpzip::explain::to_bytes(&libpzip::explain::explain(&pcap, st)))?;
+            write(&output, &libpzip::explain::to_bytes(&libpzip::explain::explain(&pcap, order.into())))?;
         }
     }
     Ok(())
@@ -807,48 +685,28 @@ fn main() -> Result<()> {
 
 fn info(ar: &Archive, total: usize, list: bool, filter: Option<&str>) -> Result<()> {
     let flag = |f, s: &'static str| if ar.has(f) { Some(s) } else { None };
-    let flags: Vec<&str> = [
-        flag(F_SORTED, "sorted"),
-        flag(F_COLUMNS, "columns"),
-        flag(F_DELTA, "delta"),
-        flag(F_CHECKSUM, "checksum"),
-        flag(F_HAS_INDEX, "indexed"),
-        flag(F_LOCAL_META, "block-local meta"),
-        flag(F_DEDUP, "dedup"),
-        flag(F_FLOW_CTX, "flow context"),
-        flag(F_SERVICE_ORDER, "service order"),
-        flag(F_HDR_GROUPED, "grouped headers"),
-        flag(F_NO_INDEX_ADDRS, "no index addresses"),
-        flag(F_TLS_STRIPPED, "tls-stripped (lossy)"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let codec = format!("{} codec", ar.codec().name());
-    println!("archive:   {total} bytes, {} packets, {} flows, {} blocks", ar.npackets, ar.nflows, ar.blocks.len());
+    let mut features: Vec<&str> = vec![if ar.has(F_SERVICE_ORDER) { "service order" } else { "flow order" }];
+    features.extend([flag(F_DEDUP, "dedup"), flag(F_TS_SPLIT, "split timestamps"), flag(F_TLS_STRIPPED, "tls-stripped (lossy)")].into_iter().flatten());
+    println!("archive:   {total} bytes, {} packets, {} flows, {} blocks (format v{})", ar.npackets, ar.nflows, ar.blocks.len(), archive::VERSION);
     println!("pcap:      linktype {}, {} timestamps", ar.format.linktype, if ar.format.nanos { "ns" } else { "µs" });
     if ar.npackets > 0 {
         println!("time:      {} .. {}", format_time(ar.summary.start_ns), format_time(ar.summary.end_ns));
     }
-    println!("features:  {}, {codec}", flags.join(", "));
-    println!("delta:     {}", ar.delta);
+    println!("features:  {}", features.join(", "));
+    println!("codecs:    {} for headers and the flow index, {} for payloads", ar.codec(Side::Header).name(), ar.codec(Side::Payload).name());
     println!("{:<12} {:>12} {:>14} {:>8}", "section", "compressed", "uncompressed", "ratio");
     let row = |name: &str, c: u64, r: u64| {
         if c > 0 || r > 0 {
             println!("{name:<12} {c:>12} {r:>14} {:>7.2}x", r as f64 / c.max(1) as f64);
         }
     };
-    for (name, s) in ["flow ids", "timestamps", "caplens", "origlens", "flow index"].iter().zip(&ar.globals) {
-        row(name, s.clen, s.raw);
+    for (name, g) in [("flow ids", G_FIDS), ("flow index", G_INDEX)] {
+        row(name, ar.globals[g].clen, ar.globals[g].raw);
     }
     if let Some(b) = &ar.summary.addr_filter {
         row("addr filter", b.len_bytes() as u64, b.len_bytes() as u64);
     }
-    row("block filters", ar.globals[6].clen, ar.globals[6].raw);
-    let mut names: Vec<&str> = if ar.has(F_COLUMNS) { vec!["hdr lens", "headers", "payloads"] } else { vec!["records"] };
-    if ar.has(F_COLUMNS) && ar.has(F_LOCAL_META) {
-        names.push("block meta");
-    }
+    let mut names = vec!["hdr lens", "headers", "payloads", "block meta"];
     if ar.has(F_DEDUP) {
         names.push("dedup refs");
     }
@@ -857,7 +715,7 @@ fn info(ar: &Archive, total: usize, list: bool, filter: Option<&str>) -> Result<
         row(name, c, r);
     }
     if ar.has(F_DEDUP) {
-        row("chunk table", ar.globals[5].clen, ar.globals[5].raw);
+        row("chunk table", ar.globals[G_CHUNKS].clen, ar.globals[G_CHUNKS].raw);
         let (c, r) = ar.store.iter().fold((0, 0), |a, (_, s)| (a.0 + s.clen, a.1 + s.raw));
         row("dedup store", c, r);
     }
@@ -877,8 +735,6 @@ fn info(ar: &Archive, total: usize, list: bool, filter: Option<&str>) -> Result<
             }
             let key = match f.key {
                 None => "(not dissected)".to_string(),
-                // Without index addresses only protocol and ports are known.
-                Some(k) if ar.has(F_NO_INDEX_ADDRS) => format!("{} *:{} <-> *:{}", libpzip::flow::proto_name(k.proto), k.pa, k.pb),
                 Some(k) => k.to_string(),
             };
             println!(

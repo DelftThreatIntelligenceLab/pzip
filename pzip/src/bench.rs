@@ -1,15 +1,16 @@
-//! `pzip bench`: measure each technique on real inputs, per codec.
+//! `pzip bench`: measure pzip's packet orders and block sizes on real inputs,
+//! per codec.
 //!
-//! Every variant is a `Strategy` run through the same container code, so size
-//! differences come only from the technique being toggled. Each variant runs
+//! Every variant is a `Strategy` run through the same container code. The
+//! techniques themselves are fixed by format v7; to compare them, use the
+//! `pre-v7` tag, whose bench toggles each one. Each variant runs
 //! with every requested codec (`-c xz:6 -c zstd:12`), next to that codec on
 //! the raw pcap ("plain"), so a row shows what pzip's layout adds to a given
 //! coder. Each output is verified (byte-identical round trip, and filtered
 //! output equal to naive filtering) before its numbers are reported.
 
-use libpzip::archive::{self, Archive, FlowIndex, HeaderLayout, Options, PacketOrder, Strategy};
+use libpzip::archive::{self, Archive, Coder, G_INDEX, Options, PacketOrder, Strategy};
 use libpzip::codec::{self, Codec};
-use libpzip::delta::DeltaCoding;
 use libpzip::dissect::dissect;
 use libpzip::filter::Expr;
 use libpzip::pcap::PcapFile;
@@ -101,56 +102,14 @@ fn timed<R>(runs: usize, mut f: impl FnMut() -> Result<R>) -> Result<(R, Vec<f64
 }
 
 /// All variants, or those whose name starts with one of `only`. "plain" is
-/// the codec alone on the raw pcap.
+/// the codec alone on the raw pcap; "flows@SIZE" and "services@SIZE" are
+/// pzip in each packet order at each block size ("single": one block).
 fn variants(block_sizes: &[usize], only: &[String]) -> Vec<(String, Option<Strategy>)> {
-    // Non-indexed variants add one technique at a time; "indexed" is the
-    // full default strategy (everything on) at each block size.
-    let off = Strategy {
-        order: PacketOrder::Arrival,
-        columns: false,
-        delta: DeltaCoding::NONE,
-        index: FlowIndex::None,
-        block_size: 0,
-        local_meta: false,
-        checksum: false,
-        dedup: false,
-        flow_ctx: false,
-        header_layout: HeaderLayout::Rows,
-        filter_bits: 0,
-        block_filter_bits: 0,
-    };
-    let sort = Strategy { order: PacketOrder::Flows, ..off };
-    let cols = Strategy { columns: true, ..sort };
-    let delta = Strategy { delta: DeltaCoding::ALL, ..cols };
-    let csum = Strategy { checksum: true, ..delta };
-    let local = Strategy { local_meta: true, ..csum };
-    let mut v = vec![
-        ("plain".to_string(), None),
-        ("sort".to_string(), Some(sort)),
-        ("sort+columns".to_string(), Some(cols)),
-        ("sort+columns+delta".to_string(), Some(delta)),
-        ("sort+columns+delta+csum".to_string(), Some(csum)),
-        ("sort+columns+delta+csum+local".to_string(), Some(local)),
-        ("no-sort+columns+delta+csum".to_string(), Some(Strategy { order: PacketOrder::Arrival, ..csum })),
-        ("indexed@single".to_string(), Some(Strategy { block_size: 0, ..Strategy::default() })),
-        ("indexed@single/no-flow-ctx".to_string(), Some(Strategy { block_size: 0, flow_ctx: false, ..Strategy::default() })),
-        ("indexed@single/header-rows".to_string(), Some(Strategy { block_size: 0, header_layout: HeaderLayout::Rows, ..Strategy::default() })),
-        ("indexed@single/groups".to_string(), Some(Strategy { block_size: 0, header_layout: HeaderLayout::Groups, ..Strategy::default() })),
-        ("indexed@single/delta-v5".to_string(), Some(Strategy { block_size: 0, delta: DeltaCoding::V5, ..Strategy::default() })),
-    ];
-    // Each prediction added in format v6, left out on its own.
-    for (name, f, _) in DeltaCoding::FEATURES.iter().filter(|(_, f, _)| !DeltaCoding::V5.has(*f)) {
-        v.push((format!("indexed@single/delta-no-{name}"), Some(Strategy { block_size: 0, delta: DeltaCoding::ALL.without(*f), ..Strategy::default() })));
-    }
-    // Each block size with and without cross-block dedup. (Global vs. local
-    // metadata was settled in Run 3/4: local costs ~1% and halves query reads.)
-    for &b in block_sizes {
-        let st = Strategy { block_size: b, ..Strategy::default() };
-        v.push((format!("indexed@{}", fmt_size(b as u64)), Some(st)));
-        v.push((format!("indexed@{}/no-dedup", fmt_size(b as u64)), Some(Strategy { dedup: false, ..st })));
-        v.push((format!("indexed@{}/order-services", fmt_size(b as u64)), Some(Strategy { order: PacketOrder::Services, ..st })));
-        v.push((format!("indexed@{}/index-ports", fmt_size(b as u64)), Some(Strategy { index: FlowIndex::Ports, ..st })));
-        v.push((format!("telescope@{}", fmt_size(b as u64)), Some(Strategy { block_size: b, ..Strategy::telescope() })));
+    let mut v = vec![("plain".to_string(), None)];
+    for &b in std::iter::once(&0).chain(block_sizes) {
+        let size = if b == 0 { "single".to_string() } else { fmt_size(b as u64) };
+        v.push((format!("flows@{size}"), Some(Strategy { order: PacketOrder::Flows, block_size: b })));
+        v.push((format!("services@{size}"), Some(Strategy { order: PacketOrder::Services, block_size: b })));
     }
     if !only.is_empty() {
         v.retain(|(name, _)| only.iter().any(|p| name.starts_with(p.as_str())));
@@ -230,15 +189,15 @@ fn bench_one(input: &Path, a: &BenchArgs) -> Result<Report> {
                     (c.len() as u64, ct, dt, 0, 1, Vec::new())
                 }
                 Some(st) => {
-                    let opts = Options { strategy: *st, level, threads: a.threads, codec, ..Default::default() };
+                    let opts = Options { strategy: *st, threads: a.threads, ..Default::default() }.with_coder(Coder { codec, level });
                     let (c, ct) = timed(a.runs, || archive::compress(&PcapFile::parse(&raw)?, &opts))?;
                     let (d, dt) = timed(a.runs, || Ok(Archive::open(&c)?.decompress(None, a.threads)?.0))?;
                     ensure!(d == raw, "{cname} {name}: round trip mismatch");
                     let ar = Archive::open(&c)?;
                     nflows = ar.nflows;
-                    let index_bytes = ar.globals[4].clen + ar.dir_len as u64;
+                    let index_bytes = ar.globals[G_INDEX].clen + ar.dir_len as u64;
                     let mut fres = Vec::new();
-                    if st.index != FlowIndex::None {
+                    {
                         for (fs, e, expect) in &filters {
                             let ((out, stats), mut ft) = timed(a.runs, || Archive::open(&c)?.decompress(Some(e), a.threads))?;
                             ensure!(&out == expect, "{cname} {name}: filtered output for '{fs}' differs from naive filtering");
@@ -341,24 +300,6 @@ fn markdown(r: &Report) -> String {
                     "| {} | {} | `{}` | {} | {} | {:.1}% | {}/{} | {:.1} |\n",
                     v.codec, v.name, f.filter, f.packets_out, f.compressed_read, f.read_fraction * 100.0,
                     f.blocks_read, f.blocks_total, f.ms_median
-                );
-            }
-        }
-    }
-    // The headline question: what does making the archive searchable cost?
-    for c in &r.codecs {
-        let by = |n: &str| r.variants.iter().find(|v| v.name == n && &v.codec == c);
-        let indexed: Vec<_> = r.variants.iter().filter(|v| &v.codec == c && v.name.starts_with("indexed@")).collect();
-        if let Some(base) = by("sort+columns+delta+csum+local")
-            && !indexed.is_empty()
-        {
-            s += &format!("\nIndexed vs. the same techniques without index and blocks ({c}, sort+columns+delta+csum+local):\n\n");
-            for v in indexed {
-                s += &format!(
-                    "- {}: {:+} B ({:+.2}%)\n",
-                    v.name,
-                    v.size as i64 - base.size as i64,
-                    (v.size as f64 / base.size as f64 - 1.0) * 100.0
                 );
             }
         }

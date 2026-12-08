@@ -1537,6 +1537,98 @@ is now limited by its share, and the coders' budget leaves room for the dedup
 removal list and store buffers that stay alive while blocks are compressed.
 That costs some speed (784 MB telescope at 512M: 43.0 s, before 33.9 s).
 
+## Format v7: settling every option (December 2026)
+
+Before freezing the format, every `compress` option was measured and either
+fixed or kept. Corpus: ten captures, one per category of the evaluation
+corpus (3.5 GB: telescope, backbone, ddos-dns, enterprise `bigFlows`, cdx
+`maccdc2012_00001`, forensics, honeypot, ics, ids, malware), 6 threads
+unless noted. The `pre-v7` tag holds the last version with every option.
+
+**Header predictions.** Archive size with one prediction removed, against
+all of them (zstd 12, service order; positive: the prediction saves that):
+
+| removed | largest effect on one capture | total |
+|---|---|---:|
+| `sack` | +0.01% (cdx) | +0.00% |
+| `ts-clock` (plain `ts` delta) | −0.01% (telescope) | −0.00% |
+| `len` | +0.37% (ids) | +0.08% |
+| `ts` (TSecr) | +0.67% (ics) | +0.15% |
+| `win` | +1.61% (backbone) | +0.06% |
+| `mac` | +3.74% (backbone); −0.19% telescope, ddos-dns | +0.13% |
+| `ack-rank` (plain `ack`) | +5.72% (ics) | +0.74% |
+| `roles` | +6.55% (ddos-dns) | +0.37% |
+| `ipid` | +19.5% (backbone) | +1.22% |
+| `seq` | +30.3% (backbone) | +1.45% |
+
+At xz -6 the picture is the same, slightly smaller. v7 drops `sack` and
+`ts-clock` and always applies the rest.
+
+*Revised:* this corpus has no capture where SACK is common. On the
+honeypot tap (README table), dropping `sack` made archives 19% larger
+(zstd 12: 343,832 → 425,785 bytes on one capture; `ts-clock` 0.06%), so
+v7 keeps `sack` after all.
+
+**Dedup.** Off against on: zstd 12 −5.5% compression time for +1.8% total
+size; zstd 3 −11.3% for +4.4%; `-M 512M` −9.7% for +1.8%. The size cost is
+concentrated: ids +51% (zstd 12) and +181% (zstd 3), cdx +5.5% / +9.8%,
+the rest within ±1%. Decompression time and peak memory don't change.
+v7 always dedups.
+
+**Codec level.** Sum over the corpus (service order, median of 2 warm runs):
+
+| config | size | compress | decompress |
+|---|---:|---:|---:|
+| zstd 1 | +4.9% | 159 MB/s | 300 MB/s |
+| zstd 3 | +2.8% | 150 MB/s | 294 MB/s |
+| zstd 6 | +1.0% | 133 MB/s | 302 MB/s |
+| zstd 9 | +0.3% | 120 MB/s | 300 MB/s |
+| zstd 12 | — | 94 MB/s | 300 MB/s |
+
+Below zstd 6 the pipeline (dissection, flow sort, index, dedup) dominates:
+the telescope trace takes 13 s even at zstd 1. Grouped header rows lose to
+field columns at every level (+1.6% at zstd 1, +2.6% at zstd 3). Profiles:
+`default` zstd 9, `ht` zstd 3.
+
+**Per-stream codecs.** Every stream recompressed per codec, CPU summed:
+xz on the header side with zstd 12 payloads is −2.42% against all zstd 12
+at 11× the CPU; all xz −2.78% at 18×. Payloads gain only 0.5% from xz
+(mostly compressed or encrypted already); headers, metadata and the flow
+index gain the rest. The `archive` profile first used xz -6 for the header
+side and zstd 12 for payloads. Where payloads are compressible that costs
+more: synthetic mixed 2.254× → 2.150× (−4.6%, smaller than `xz -9`'s
+2.19×), a tap capture 276.6× → 272.6× (−1.5%). So `archive` went back to
+xz -6 for payloads too. Mixing codecs per side stays possible through the library
+(`Options::header`, `Options::payload`).
+
+**Packet order.** In memory, single-threaded zstd 12: arrival order was never
+faster than flow order (telescope 20.4 s vs 19.2 s, bigFlows 1.69 vs 1.33 s,
+maccdc 4.1 vs 3.8 s) and always larger (+0.5% to +3.8%): the flow sort is a
+counting sort, and zstd is faster on flow-grouped data. v7 drops arrival
+order. Service order is 8% smaller than flow order on telescope captures
+(1.7% on bigFlows, 0.2% on maccdc) but decompresses telescope data about
+2.6× slower; it stays for the `archive` profile.
+
+**Address filters.** On the telescope evaluation the full index made
+archives 3% larger than no index and the ports-only index 1.9% larger than
+the full one (the addresses then stay in every packet), so v7 always writes
+the full index and drops per-block filters. The capture's filter is sized
+to the archive: 16-bit fingerprints narrowed to the widest of 4–16 bits
+within 0.1% of the archive, or none.
+
+**The bounded path.** With a cap as large as the in-memory peak, `-M` was
+still about 3× slower than in memory (telescope 64.9 s vs 22.7 s at 6
+threads). Single-threaded it was 1.5–2× slower; the rest was parallelism
+(bounded phases ran on about one core). I/O was not the limit: even under a
+640 MB cgroup holding pzip and its page cache, spilling added only 12–16%.
+Finding flows with a hash table when it fits (instead of sorts) brought
+telescope at `-M 5G` from 67.1 s to 48.8 s single-threaded (in memory:
+37.1 s), and an in-place radix sort cut buffer sorting by about a third.
+So v7 bounds every run's memory, but uses the in-memory path whenever its
+estimated peak (3.5× the capture, measured 1.9–3.3×, plus one block job per
+thread) fits the bound, which is the smallest of `-M`, 80% of the available
+memory and the room left in the process's cgroups.
+
 ## Ideas not yet tried
 
 - Per-block time ranges in the directory, so narrow `time` windows skip blocks

@@ -1,43 +1,32 @@
-use libpzip::archive::{Archive, FlowIndex, HeaderLayout, Options, PacketOrder, Strategy, compress, compress_to, filter_reference, flow_table};
-use libpzip::delta::DeltaCoding;
+use libpzip::archive::{Archive, Coder, Options, PacketOrder, Side, Strategy, compress, compress_to, filter_reference, flow_table};
+use libpzip::codec::Codec;
 use libpzip::dissect::{LINKTYPE_RAW, dissect};
 use libpzip::filter::Expr;
 use libpzip::pcap::{Capture, Format, Packet, PcapFile, PcapView, make_header};
 use libpzip::synth::{Rng, Scenario, generate};
 
-fn roundtrip(pcap: &PcapFile, st: Strategy) -> Vec<u8> {
-    let opts = Options { strategy: st, level: 1, threads: 4, ..Default::default() };
-    let c = compress(pcap, &opts).unwrap();
+fn roundtrip(pcap: &PcapFile, opts: &Options) -> Vec<u8> {
+    let c = compress(pcap, opts).unwrap();
     let (d, stats) = Archive::open(&c).unwrap().decompress(None, 4).unwrap();
-    assert_eq!(d, pcap.to_bytes(), "round trip mismatch for {st:?}");
+    assert_eq!(d, pcap.to_bytes(), "round trip mismatch for {:?} {:?}/{:?}", opts.strategy, opts.header, opts.payload);
     assert_eq!(stats.packets_out, pcap.packets.len());
     c
 }
 
-fn all_strategies() -> Vec<Strategy> {
+/// Fast options with `st`: zstd 1 on both sides.
+fn fast(st: Strategy) -> Options {
+    Options { strategy: st, threads: 4, ..Default::default() }.with_coder(Coder::zstd(1))
+}
+
+/// Every order and a single block or many, each with zstd on both sides, xz
+/// headers with zstd payloads, and zstd headers with xz payloads.
+fn all_options() -> Vec<Options> {
     let mut v = Vec::new();
-    for bits in 0..64u8 {
+    for order in [PacketOrder::Flows, PacketOrder::Services] {
         for block_size in [0, 64 << 10] {
-            v.push(Strategy {
-                order: if bits & 1 == 0 { PacketOrder::Arrival } else if bits % 5 < 2 && bits & 8 != 0 { PacketOrder::Services } else { PacketOrder::Flows },
-                columns: bits & 2 != 0,
-                // All predictions, or a mix that also turns some on without
-                // the ones they refine (ack-rank without ack, ts-clock without ts).
-                delta: match (bits & 4 != 0, block_size) {
-                    (false, _) => DeltaCoding::NONE,
-                    (true, 0) => DeltaCoding::ALL,
-                    (true, _) => DeltaCoding((bits as u16).wrapping_mul(0x2f5b) & DeltaCoding::ALL.0),
-                },
-                index: if bits & 8 == 0 { FlowIndex::None } else if bits % 3 == 1 { FlowIndex::Ports } else { FlowIndex::Full },
-                local_meta: bits & 16 != 0,
-                checksum: bits & 32 != 0,
-                dedup: bits.count_ones() % 2 == 1,
-                flow_ctx: bits % 3 != 0,
-                header_layout: [HeaderLayout::Columns, HeaderLayout::Groups, HeaderLayout::Rows][bits as usize % 7 % 3],
-                filter_bits: if bits % 6 == 2 { 0 } else { 12 },
-                block_filter_bits: if bits % 5 == 3 { 0 } else { 6 },
-                block_size,
-            });
+            for (header, payload) in [(Coder::zstd(1), Coder::zstd(1)), (Coder::xz(1), Coder::zstd(1)), (Coder::zstd(1), Coder::xz(1))] {
+                v.push(Options { strategy: Strategy { order, block_size }, header, payload, threads: 4, ..Default::default() });
+            }
         }
     }
     v
@@ -53,8 +42,8 @@ fn with_format(mut p: PcapFile, big_endian: bool, nanos: bool, linktype: u32) ->
 fn every_strategy_is_lossless() {
     let pcap = generate(Scenario::Mixed, 1, 40);
     assert!(pcap.packets.len() > 1000);
-    for st in all_strategies() {
-        roundtrip(&pcap, st);
+    for opts in all_options() {
+        roundtrip(&pcap, &opts);
     }
 }
 
@@ -66,7 +55,7 @@ fn file_format_variants_are_lossless() {
     for (i, pkt) in p.packets.iter_mut().enumerate() {
         pkt.ts_frac = pkt.ts_frac * 1000 + i as u32 % 1000;
     }
-    roundtrip(&p, Strategy::default());
+    roundtrip(&p, &fast(Strategy::default()));
 
     // Out-of-range fractions, non-monotonic time, snapped packets and a trailer.
     let mut p = base.clone();
@@ -78,8 +67,8 @@ fn file_format_variants_are_lossless() {
     let bytes = p.to_bytes();
     let p = PcapFile::parse(&bytes).unwrap();
     assert_eq!(p.trailer.len(), 5);
-    for st in all_strategies() {
-        roundtrip(&p, st);
+    for opts in all_options() {
+        roundtrip(&p, &opts);
     }
 
     // Raw IP link type plus garbage frames that cannot be dissected.
@@ -94,14 +83,14 @@ fn file_format_variants_are_lossless() {
         p.packets.insert(i * 7, Packet { ts_sec: 1, ts_frac: 2, orig_len: n as u32, data: rng.bytes(n) });
     }
     assert!(dissect(LINKTYPE_RAW, &p.packets[1].data).key.is_some());
-    for st in all_strategies() {
-        roundtrip(&p, st);
+    for opts in all_options() {
+        roundtrip(&p, &opts);
     }
 
     // Empty capture.
     let mut p = generate(Scenario::Dns, 3, 1);
     p.packets.clear();
-    roundtrip(&p, Strategy::default());
+    roundtrip(&p, &fast(Strategy::default()));
 }
 
 #[test]
@@ -135,25 +124,15 @@ fn filtered_decompression_matches_naive_filter() {
         "src or dst port 53 and src and dst net 0.0.0.0/0".to_string(),
         format!("not src host {} and time >= {t1:.6}", k.ip_b()),
     ];
-    use FlowIndex::{Full, Ports};
     use PacketOrder::{Flows, Services};
-    for (block_size, local_meta, order, index) in [
-        (0, true, Flows, Full),
-        (16 << 10, true, Flows, Full),
-        (16 << 10, false, Flows, Full),
-        (1 << 20, true, Flows, Full),
-        (16 << 10, true, Services, Full),
-        (16 << 10, true, Flows, Ports),
-        (16 << 10, false, Services, Ports),
-    ] {
-        let st = Strategy { block_size, local_meta, order, index, ..Default::default() };
-        let c = compress(&pcap, &Options { strategy: st, level: 1, threads: 2, ..Default::default() }).unwrap();
+    for (block_size, order) in [(0, Flows), (16 << 10, Flows), (1 << 20, Flows), (16 << 10, Services), (0, Services)] {
+        let c = compress(&pcap, &fast(Strategy { block_size, order })).unwrap();
         let ar = Archive::open(&c).unwrap();
         for f in &filters {
             let e = Expr::parse(f).unwrap();
             let expect = filter_reference(&pcap, &e);
             let (got, stats) = ar.decompress(Some(&e), 2).unwrap();
-            assert!(got == expect, "filter '{f}' block_size {block_size} order {order:?} index {index:?}");
+            assert!(got == expect, "filter '{f}' block_size {block_size} order {order:?}");
             if block_size == 16 << 10 && f.contains("and port") {
                 assert!(stats.blocks_read < stats.blocks_total, "single-flow filter should skip blocks");
             }
@@ -162,27 +141,16 @@ fn filtered_decompression_matches_naive_filter() {
 }
 
 #[test]
-fn service_order_requires_index() {
-    let pcap = generate(Scenario::Dns, 5, 10);
-    let st = Strategy { order: PacketOrder::Services, index: FlowIndex::None, ..Default::default() };
-    let e = compress(&pcap, &Options { strategy: st, level: 1, ..Default::default() }).unwrap_err();
-    assert!(e.to_string().contains("needs a flow index"), "{e}");
-}
-
-#[test]
-fn filtering_requires_index() {
-    let pcap = generate(Scenario::Dns, 5, 10);
-    let st = Strategy { index: FlowIndex::None, ..Default::default() };
-    let c = compress(&pcap, &Options { strategy: st, level: 1, ..Default::default() }).unwrap();
-    let e = Expr::parse("port 53").unwrap();
-    assert!(Archive::open(&c).unwrap().decompress(Some(&e), 1).is_err());
-}
-
-#[test]
 fn corrupt_archives_are_rejected() {
     let pcap = generate(Scenario::Web, 6, 5);
-    let c = compress(&pcap, &Options { level: 1, ..Default::default() }).unwrap();
+    let c = compress(&pcap, &fast(Strategy::default())).unwrap();
     assert!(Archive::open(&c[..c.len() - 1]).is_err());
+    // Another version, or a flag this version does not know.
+    for (at, x) in [(4, 1u8), (6, 0x80)] {
+        let mut bad = c.clone();
+        bad[at] ^= x;
+        assert!(Archive::open(&bad).is_err(), "byte {at}");
+    }
     assert!(Archive::open(b"PZIP").is_err());
     let mut bad = c.clone();
     bad[40] ^= 0xff;
@@ -222,7 +190,7 @@ fn strip_tls_keeps_handshakes_and_drops_app_data() {
         assert_eq!(&s.data[..d.hdr_len.min(s.data.len())], &o.data[..d.hdr_len.min(s.data.len())]);
     }
     // Stripped output still round-trips losslessly.
-    roundtrip(&pcap, Strategy::default());
+    roundtrip(&pcap, &fast(Strategy::default()));
     // Non-TLS traffic is untouched.
     let mut web = generate(Scenario::Web, 8, 10);
     let w0 = web.to_bytes();
@@ -235,7 +203,7 @@ fn sorting_and_columns_beat_plain_xz_on_synthetic_traffic() {
     let pcap = generate(Scenario::Mixed, 10, 60);
     let raw = pcap.to_bytes();
     let xz = libpzip::codec::xz_compress(&raw, 6).len();
-    let c = compress(&pcap, &Options { level: 6, codec: libpzip::codec::Codec::Xz, ..Default::default() }).unwrap();
+    let c = compress(&pcap, &Options::default().with_coder(Coder::xz(6))).unwrap();
     assert!(c.len() < xz, "pzip {} vs xz {}", c.len(), xz);
 }
 
@@ -292,17 +260,17 @@ fn tcp_timestamps_pcap() -> PcapFile {
 #[test]
 fn tcp_timestamps_are_predicted() {
     let pcap = tcp_timestamps_pcap();
-    for st in all_strategies() {
-        roundtrip(&pcap, st);
+    for opts in all_options() {
+        roundtrip(&pcap, &opts);
     }
     // After the first packet of each direction, TSecr echoes the peer's last
     // TSval exactly and the MACs repeat: both code to zeros.
-    let mut ctx = libpzip::delta::DeltaCtx::new(1_000_000, DeltaCoding::ALL);
+    let mut ctx = libpzip::delta::DeltaCtx::new();
     for (i, p) in pcap.packets.iter().enumerate() {
         let dis = dissect(1, &p.data);
         let t = dis.tcp.unwrap().ts_off.expect("timestamps option found");
         let mut d = p.data.clone();
-        ctx.encode(&mut d, &dis, p.ts_sec as u64 * 1_000_000 + p.ts_frac as u64);
+        ctx.encode(&mut d, &dis);
         if i >= 2 {
             assert_eq!(&d[t + 4..t + 8], &[0; 4], "TSecr of packet {i}");
             assert_eq!(&d[..12], &[0; 12], "MACs of packet {i}");
@@ -360,17 +328,17 @@ fn tcp_transfer_pcap() -> (PcapFile, Vec<bool>) {
 #[test]
 fn tcp_transfer_fields_are_predicted() {
     let (pcap, is_ack) = tcp_transfer_pcap();
-    for st in all_strategies() {
-        roundtrip(&pcap, st);
+    for opts in all_options() {
+        roundtrip(&pcap, &opts);
     }
-    let mut ctx = libpzip::delta::DeltaCtx::new(1_000_000, DeltaCoding::ALL);
-    let (mut sacks, mut ranked) = (0, 0);
+    let mut ctx = libpzip::delta::DeltaCtx::new();
+    let mut ranked = 0;
+    let mut seen = [false; 2];
     for (i, p) in pcap.packets.iter().enumerate() {
         let dis = dissect(1, &p.data);
         let tcp = dis.tcp.unwrap();
         let mut d = p.data.clone();
-        let t = p.ts_sec as u64 * 1_000_000 + p.ts_frac as u64;
-        ctx.encode(&mut d, &dis, t);
+        ctx.encode(&mut d, &dis);
         let u32_at = |o: usize| u32::from_be_bytes(d[o..o + 4].try_into().unwrap());
         assert_eq!(&d[16..18], &[0, 0], "IP total length of packet {i} equals the captured length");
         if i >= 2 {
@@ -378,22 +346,18 @@ fn tcp_transfer_fields_are_predicted() {
             let win = u16::from_be_bytes(d[tcp.seq_off + 10..tcp.seq_off + 12].try_into().unwrap());
             assert!(win == 0 || win == 1000, "window of packet {i}: {win}");
         }
-        // Once a direction has ticked for 20 ms, TSval is predicted exactly.
-        if t % 1_000_000 >= 25_000 {
-            assert_eq!(u32_at(tcp.ts_off.unwrap()), 0, "TSval of packet {i}");
+        // After a direction's first packet, TSval codes to the ticks since
+        // its previous one (1 kHz clocks, 1 or 2 ms apart).
+        let ts = tcp.ts_off.unwrap();
+        if seen[dis.dir as usize] {
+            assert!((1..=2).contains(&u32_at(ts)), "TSval of packet {i}: {}", u32_at(ts));
         }
-        if let Some((so, 1)) = tcp.sack {
-            // Left edge one segment above the ack, right edge a few segments on.
-            assert_eq!(u32_at(so), 1000, "SACK left edge of packet {i}");
-            assert!(u32_at(so + 4) > 0 && u32_at(so + 4) % 1000 == 0 && u32_at(so + 4) <= 9000, "SACK right edge of packet {i}");
-            sacks += 1;
-        }
+        seen[dis.dir as usize] = true;
         // An ack that lags the data by one segment is the second candidate.
         if is_ack[i] && i > 10 && u32_at(tcp.seq_off + 4) == 1 {
             ranked += 1;
         }
     }
-    assert_eq!(sacks, 9);
     assert!(ranked >= 90, "acks coded as rank 1: {ranked}");
 }
 
@@ -419,111 +383,29 @@ fn addresses_and_ports_reduce_to_the_direction() {
 }
 
 #[test]
-fn telescope_without_index_addresses() {
-    // Many sources and many ports, one packet per flow: addresses out of the
-    // index, ports rebuilt from it, host queries through the block filters.
+fn telescope_round_trips_and_filters() {
+    // Many sources and many ports, one packet per flow.
     let pcap = generate(Scenario::Telescope, 3, 20_000);
     let lt = pcap.format.linktype;
-    for st in all_strategies().into_iter().step_by(7) {
-        roundtrip(&pcap, st);
+    for opts in all_options().into_iter().step_by(5) {
+        roundtrip(&pcap, &opts);
     }
-    let with = roundtrip(&pcap, Strategy { block_size: 256 << 10, ..Default::default() });
-    let without = roundtrip(&pcap, Strategy { block_size: 256 << 10, index: FlowIndex::Ports, ..Default::default() });
-    let (a, b) = (Archive::open(&with).unwrap(), Archive::open(&without).unwrap());
-    assert!(b.globals[4].clen < a.globals[4].clen * 2 / 3, "index {} vs {}", b.globals[4].clen, a.globals[4].clen);
+    let flows = Archive::open(&roundtrip(&pcap, &fast(Strategy { block_size: 256 << 10, ..Default::default() }))).unwrap().flows().unwrap().len();
+    let services = roundtrip(&pcap, &fast(Strategy { block_size: 256 << 10, order: PacketOrder::Services }));
+    let ar = Archive::open(&services).unwrap();
+    assert_eq!(ar.flows().unwrap().len(), flows);
     let keys: Vec<_> = pcap.packets.iter().filter_map(|p| dissect(lt, &p.data).key).collect();
-    let mut seen = std::collections::HashMap::new();
-    for k in &keys {
-        for ip in [k.ip_a(), k.ip_b()] {
-            *seen.entry(ip).or_insert(0) += 1;
-        }
-    }
-    // A source seen in exactly one packet, outside the dark net.
-    let k = *keys[keys.len() / 3..].iter().find(|k| k.has_ports() && seen[&k.ip_a()] == 1 && !k.ip_a().to_string().starts_with("198.18.")).unwrap();
-    let one_off = k.ip_a();
-    for f in [format!("host {one_off}"), format!("port {} and proto tcp", k.pb), "net 198.18.7.0/24".to_string(), format!("host {one_off} or port 23")] {
+    let k = keys[keys.len() / 3];
+    for f in [format!("host {}", k.ip_a()), format!("port {} and proto tcp", k.pb), "net 198.18.7.0/24".to_string(), format!("host {} or port 23", k.ip_a())] {
         let e = Expr::parse(&f).unwrap();
-        let want = filter_reference(&pcap, &e);
-        for ar in [&a, &b] {
-            assert!(ar.decompress(Some(&e), 2).unwrap().0 == want, "filter '{f}'");
-        }
-    }
-    let (_, stats) = b.decompress(Some(&Expr::parse(&format!("host {one_off}")).unwrap()), 2).unwrap();
-    assert!(stats.blocks_read * 2 < stats.blocks_total, "read {} of {} blocks", stats.blocks_read, stats.blocks_total);
-}
-
-#[test]
-fn address_filters_answer_probes() {
-    let pcap = generate(Scenario::Mixed, 6, 30);
-    let lt = pcap.format.linktype;
-    let ips: std::collections::HashSet<std::net::IpAddr> =
-        pcap.packets.iter().filter_map(|p| dissect(lt, &p.data).key).flat_map(|k| [k.ip_a(), k.ip_b()]).collect();
-    let absent: Vec<std::net::IpAddr> = (0..2000u32).map(|i| std::net::IpAddr::from((0xc6_33_00_00 + i).to_be_bytes())).collect();
-    for index in [FlowIndex::Full, FlowIndex::Ports] {
-        let st = Strategy { block_size: 32 << 10, index, ..Default::default() };
-        let c = roundtrip(&pcap, st);
-        let ar = Archive::open(&c).unwrap();
-        assert!(ips.iter().all(|&ip| ar.contains_ip(ip, false).unwrap() == Some(true)), "no false negatives");
-        assert!(ips.iter().all(|&ip| ar.contains_ip(ip, true).unwrap() == Some(true)));
-        let fp = absent.iter().filter(|&&ip| ar.contains_ip(ip, false).unwrap() == Some(true)).count();
-        assert!(fp < absent.len() / 20, "{fp} false positives of {}", absent.len());
-        if index == FlowIndex::Full {
-            assert!(absent.iter().all(|&ip| ar.contains_ip(ip, true).unwrap() == Some(false)), "exact check via the index");
-        }
-        // A host the address filter rules out reads nothing but the filter.
-        let ip = absent.iter().find(|&&ip| ar.contains_ip(ip, false).unwrap() == Some(false)).unwrap();
-        let (out, stats) = ar.decompress(Some(&Expr::parse(&format!("host {ip}")).unwrap()), 2).unwrap();
-        assert_eq!(out, pcap.header);
-        assert_eq!(stats.blocks_read, 0);
-    }
-    // Without index addresses, a single-host query skips blocks via the per-block filters.
-    let st = Strategy { block_size: 32 << 10, index: FlowIndex::Ports, ..Default::default() };
-    let c = compress(&pcap, &Options { strategy: st, level: 1, threads: 2, ..Default::default() }).unwrap();
-    let ar = Archive::open(&c).unwrap();
-    let k = pcap.packets.iter().filter_map(|p| dissect(lt, &p.data).key).nth(500).unwrap();
-    let e = Expr::parse(&format!("host {} and host {}", k.ip_a(), k.ip_b())).unwrap();
-    let (out, stats) = ar.decompress(Some(&e), 2).unwrap();
-    assert!(out == filter_reference(&pcap, &e));
-    assert!(stats.blocks_read < stats.blocks_total, "read {} of {} blocks", stats.blocks_read, stats.blocks_total);
-    let without = compress(&pcap, &Options { strategy: Strategy { filter_bits: 0, ..st }, level: 1, threads: 2, ..Default::default() }).unwrap();
-    assert_eq!(Archive::open(&without).unwrap().contains_ip(k.ip_a(), false).unwrap(), None);
-}
-
-#[test]
-fn time_filters_handle_backwards_timestamps() {
-    // Timestamps that go backwards inside flows: the index's first/last
-    // packet times are then not the flows' earliest/latest, and time filters
-    // must still match exactly.
-    let mut pcap = generate(Scenario::Mixed, 9, 20);
-    let n = pcap.packets.len();
-    for (i, p) in pcap.packets.iter_mut().enumerate() {
-        if i % 11 == 5 {
-            p.ts_sec -= 40;
-        }
-        if i % 17 == 3 {
-            p.ts_sec += 25;
-        }
-    }
-    let lt = pcap.format.linktype;
-    let dis: Vec<_> = pcap.packets.iter().map(|p| dissect(lt, &p.data)).collect();
-    let (_, flows) = flow_table(&pcap, &dis);
-    assert!(flows.iter().any(|f| f.min_ts != f.first_ts), "test needs backwards steps");
-    let mid = pcap.packets[n / 2].ts_sec;
-    for st in [Strategy::default(), Strategy { block_size: 16 << 10, ..Default::default() }] {
-        let c = roundtrip(&pcap, st);
-        let ar = Archive::open(&c).unwrap();
-        let got: Vec<_> = ar.flows().unwrap().iter().map(|f| (f.min_ts, f.max_ts, f.first_ts, f.last_ts)).collect();
-        let want: Vec<_> = flows.iter().map(|f| (f.min_ts, f.max_ts, f.first_ts, f.last_ts)).collect();
-        assert_eq!(got, want, "index keeps earliest and latest times");
-        for f in [format!("time < {}", mid - 30), format!("time {} .. {}", mid - 5, mid + 5), format!("end > {}", mid + 20), "dur >= 60s".to_string()] {
-            let e = Expr::parse(&f).unwrap();
-            assert!(ar.decompress(Some(&e), 2).unwrap().0 == filter_reference(&pcap, &e), "filter '{f}'");
-        }
+        assert!(ar.decompress(Some(&e), 2).unwrap().0 == filter_reference(&pcap, &e), "filter '{f}'");
     }
 }
 
-#[test]
-fn dedup_shares_repeats_across_blocks() {
+/// Three TCP connections from three hosts to one server, each sending
+/// filler and then the same 400 KB random object: few addresses, much
+/// payload, and repeats across blocks.
+fn few_hosts_repeated_object() -> PcapFile {
     use libpzip::synth::{Conn, Endpoint, Link, Timeline};
     let mut rng = Rng::new(12);
     let object = rng.bytes(400_000);
@@ -550,44 +432,115 @@ fn dedup_shares_repeats_across_blocks() {
         .into_iter()
         .map(|(t, data)| Packet { ts_sec: (t / 1_000_000) as u32, ts_frac: (t % 1_000_000) as u32, orig_len: data.len() as u32, data })
         .collect();
-
-    let size = |dedup| {
-        let st = Strategy { block_size: 256 << 10, dedup, ..Default::default() };
-        let c = roundtrip(&pcap, st);
-        let ar = Archive::open(&c).unwrap();
-        assert!(ar.blocks.len() >= 3);
-        // A single-flow query only loads the store blocks it references.
-        let e = Expr::parse("host 10.0.0.11").unwrap();
-        assert!(ar.decompress(Some(&e), 2).unwrap().0 == filter_reference(&pcap, &e));
-        (c.len(), ar.store.len())
-    };
-    let (with, nstore) = size(true);
-    let (without, _) = size(false);
-    assert!(nstore > 0);
-    // The object is random: without dedup it costs ~400 KB per copy.
-    assert!(with + 600_000 < without, "dedup {with} vs {without}");
+    pcap
 }
 
 #[test]
-fn every_codec_is_lossless() {
-    use libpzip::codec::Codec;
-    let pcap = generate(Scenario::Mixed, 13, 30);
-    let strategies = [Strategy::default(), Strategy { block_size: 64 << 10, ..Default::default() }];
-    for codec in [Codec::Xz, Codec::Deflate, Codec::Zstd, Codec::Brotli] {
-        for st in strategies {
-            check_codec(&pcap, codec, st);
+fn address_filter_is_sized_to_the_archive() {
+    let absent: Vec<std::net::IpAddr> = (0..2000u32).map(|i| std::net::IpAddr::from((0xc6_33_00_00 + i).to_be_bytes())).collect();
+    // Many addresses for the archive's size (a telescope): no room for a
+    // filter (0.1% of the archive), so only the index answers, exactly.
+    let pcap = generate(Scenario::Telescope, 6, 5_000);
+    let lt = pcap.format.linktype;
+    let ips: std::collections::HashSet<std::net::IpAddr> =
+        pcap.packets.iter().filter_map(|p| dissect(lt, &p.data).key).flat_map(|k| [k.ip_a(), k.ip_b()]).collect();
+    let ar_bytes = roundtrip(&pcap, &fast(Strategy { block_size: 32 << 10, ..Default::default() }));
+    let ar = Archive::open(&ar_bytes).unwrap();
+    assert!(ar.summary.addr_filter.is_none(), "{} addresses in {} bytes", ips.len(), ar_bytes.len());
+    assert!(ips.iter().all(|&ip| ar.contains_ip(ip, false).unwrap().is_none()));
+    assert!(ips.iter().all(|&ip| ar.contains_ip(ip, true).unwrap() == Some(true)));
+    assert!(absent.iter().all(|&ip| ar.contains_ip(ip, true).unwrap() == Some(false)), "exact check via the index");
+
+    // Few addresses and much payload: a 16-bit filter fits.
+    let pcap = few_hosts_repeated_object();
+    let ar_bytes = roundtrip(&pcap, &fast(Strategy::default()));
+    let ar = Archive::open(&ar_bytes).unwrap();
+    assert!(ar.summary.addr_filter.is_some());
+    for ip in ["10.0.0.1", "10.0.0.10", "10.0.0.12"] {
+        assert_eq!(ar.contains_ip(ip.parse().unwrap(), false).unwrap(), Some(true), "{ip}");
+    }
+    let fp = absent.iter().filter(|&&ip| ar.contains_ip(ip, false).unwrap() == Some(true)).count();
+    assert!(fp <= 2, "{fp} false positives of {} at 16 bits", absent.len());
+    // A host the address filter rules out reads nothing but the directory.
+    let (out, stats) = ar.decompress(Some(&Expr::parse(&format!("host {}", absent[0])).unwrap()), 2).unwrap();
+    assert_eq!(out, pcap.header);
+    assert_eq!(stats.blocks_read, 0);
+}
+
+#[test]
+fn time_filters_handle_backwards_timestamps() {
+    // Timestamps that go backwards inside flows: the index's first/last
+    // packet times are then not the flows' earliest/latest, and time filters
+    // must still match exactly.
+    let mut pcap = generate(Scenario::Mixed, 9, 20);
+    let n = pcap.packets.len();
+    for (i, p) in pcap.packets.iter_mut().enumerate() {
+        if i % 11 == 5 {
+            p.ts_sec -= 40;
+        }
+        if i % 17 == 3 {
+            p.ts_sec += 25;
+        }
+    }
+    let lt = pcap.format.linktype;
+    let dis: Vec<_> = pcap.packets.iter().map(|p| dissect(lt, &p.data)).collect();
+    let (_, flows) = flow_table(&pcap, &dis);
+    assert!(flows.iter().any(|f| f.min_ts != f.first_ts), "test needs backwards steps");
+    let mid = pcap.packets[n / 2].ts_sec;
+    for st in [Strategy::default(), Strategy { block_size: 16 << 10, ..Default::default() }] {
+        let c = roundtrip(&pcap, &fast(st));
+        let ar = Archive::open(&c).unwrap();
+        let got: Vec<_> = ar.flows().unwrap().iter().map(|f| (f.min_ts, f.max_ts, f.first_ts, f.last_ts)).collect();
+        let want: Vec<_> = flows.iter().map(|f| (f.min_ts, f.max_ts, f.first_ts, f.last_ts)).collect();
+        assert_eq!(got, want, "index keeps earliest and latest times");
+        for f in [format!("time < {}", mid - 30), format!("time {} .. {}", mid - 5, mid + 5), format!("end > {}", mid + 20), "dur >= 60s".to_string()] {
+            let e = Expr::parse(&f).unwrap();
+            assert!(ar.decompress(Some(&e), 2).unwrap().0 == filter_reference(&pcap, &e), "filter '{f}'");
         }
     }
 }
 
-fn check_codec(pcap: &PcapFile, codec: libpzip::codec::Codec, st: Strategy) {
-    let opts = Options { strategy: st, level: codec.default_level(), threads: 4, codec, ..Default::default() };
-    let c = compress(pcap, &opts).unwrap();
+#[test]
+fn dedup_shares_repeats_across_blocks() {
+    let pcap = few_hosts_repeated_object();
+    let one = roundtrip(&pcap, &fast(Strategy { block_size: 0, ..Default::default() }));
+    let c = roundtrip(&pcap, &fast(Strategy { block_size: 256 << 10, ..Default::default() }));
     let ar = Archive::open(&c).unwrap();
-    assert_eq!(ar.codec(), codec);
-    assert_eq!(ar.decompress(None, 4).unwrap().0, pcap.to_bytes());
-    let e = Expr::parse("proto udp").unwrap();
-    assert!(ar.decompress(Some(&e), 4).unwrap().0 == filter_reference(pcap, &e));
+    assert!(ar.blocks.len() >= 3);
+    assert!(!ar.store.is_empty());
+    // A single-flow query only loads the store blocks it references.
+    let e = Expr::parse("host 10.0.0.11").unwrap();
+    assert!(ar.decompress(Some(&e), 2).unwrap().0 == filter_reference(&pcap, &e));
+    // The object is random: without dedup each block would hold a ~400 KB
+    // copy; with it the blocks cost about as much as one block holding all.
+    assert!(c.len() < one.len() + 100_000, "blocks {} vs one block {}", c.len(), one.len());
+}
+
+#[test]
+fn every_codec_is_lossless() {
+    let pcap = generate(Scenario::Mixed, 13, 30);
+    for st in [Strategy::default(), Strategy { block_size: 64 << 10, ..Default::default() }] {
+        for (header, payload) in [(Coder::xz(6), Coder::xz(6)), (Coder::zstd(19), Coder::zstd(19)), (Coder::xz(6), Coder::zstd(12)), (Coder::zstd(3), Coder::xz(1))] {
+            let opts = Options { strategy: st, header, payload, threads: 4, header_nice_len: Some(128), ..Default::default() };
+            let c = compress(&pcap, &opts).unwrap();
+            let ar = Archive::open(&c).unwrap();
+            assert_eq!((ar.codec(Side::Header), ar.codec(Side::Payload)), (header.codec, payload.codec));
+            assert_eq!(ar.decompress(None, 4).unwrap().0, pcap.to_bytes());
+            let e = Expr::parse("proto udp").unwrap();
+            assert!(ar.decompress(Some(&e), 4).unwrap().0 == filter_reference(&pcap, &e));
+        }
+    }
+}
+
+#[test]
+fn profiles_round_trip() {
+    let pcap = generate(Scenario::Mixed, 14, 20);
+    for opts in [Options::default(), Options::high_throughput(), Options::archive()] {
+        let c = roundtrip(&pcap, &Options { strategy: Strategy { block_size: 64 << 10, ..opts.strategy }, threads: 2, ..opts.clone() });
+        let ar = Archive::open(&c).unwrap();
+        assert_eq!((ar.codec(Side::Header), ar.codec(Side::Payload)), (opts.header.codec, opts.payload.codec));
+    }
+    assert_eq!(Options::archive().header.codec, Codec::Xz);
 }
 
 #[test]
@@ -618,9 +571,9 @@ fn malformed_packets_roundtrip() {
     for st in [
         Strategy::default(),
         Strategy { block_size: 64 << 10, ..Default::default() },
-        Strategy { order: PacketOrder::Arrival, ..Default::default() },
+        Strategy { order: PacketOrder::Services, block_size: 64 << 10 },
     ] {
-        roundtrip(&pcap, st);
+        roundtrip(&pcap, &fast(st));
     }
 }
 
@@ -634,10 +587,9 @@ fn view_compresses_like_owned_capture() {
     let view = PcapView::parse(&bytes).unwrap();
     assert_eq!(view.len(), pcap.packets.len());
     assert_eq!(view.trailer(), &[1, 2, 3]);
-    for st in all_strategies().into_iter().step_by(5) {
-        let opts = Options { strategy: st, level: 1, threads: 3, ..Default::default() };
+    for opts in all_options().into_iter().step_by(2) {
         let owned = compress(&pcap, &opts).unwrap();
-        assert_eq!(compress(&view, &opts).unwrap(), owned, "{st:?}");
+        assert_eq!(compress(&view, &opts).unwrap(), owned, "{:?}", opts.strategy);
         let mut streamed = Vec::new();
         assert_eq!(compress_to(&view, &opts, &mut streamed).unwrap(), owned.len() as u64);
         assert_eq!(streamed, owned);
@@ -648,8 +600,8 @@ fn view_compresses_like_owned_capture() {
 fn verify_compares_with_the_original() {
     let pcap = generate(Scenario::Mixed, 6, 20);
     let bytes = pcap.to_bytes();
-    for st in [Strategy::default(), Strategy { block_size: 64 << 10, ..Default::default() }, Strategy { columns: false, ..Default::default() }] {
-        let c = compress(&pcap, &Options { strategy: st, level: 1, ..Default::default() }).unwrap();
+    for st in [Strategy::default(), Strategy { block_size: 64 << 10, ..Default::default() }, Strategy { order: PacketOrder::Services, block_size: 0 }] {
+        let c = compress(&pcap, &fast(st)).unwrap();
         let ar = Archive::open(&c).unwrap();
         assert!(ar.verify(&bytes, 2).unwrap());
         let mut changed = bytes.clone();
@@ -667,13 +619,14 @@ fn verify_compares_with_the_original() {
 fn memory_limit_does_not_change_the_archive() {
     let pcap = generate(Scenario::Mixed, 8, 20);
     let st = Strategy { block_size: 32 << 10, ..Default::default() };
-    let free = compress(&pcap, &Options { strategy: st, level: 3, threads: 4, ..Default::default() }).unwrap();
+    let base = Options { strategy: st, threads: 4, ..Default::default() }.with_coder(Coder::zstd(3));
+    let free = compress(&pcap, &base).unwrap();
     for limit in [1, 64 << 20, 1 << 40] {
-        let opts = Options { strategy: st, level: 3, threads: 4, memory_limit: limit, ..Default::default() };
+        let opts = Options { memory_limit: limit, ..base.clone() };
         assert_eq!(compress(&pcap, &opts).unwrap(), free, "limit {limit}");
     }
     // The zstd estimate grows with the level and is in the expected range.
-    use libpzip::codec::{Codec, compress_memory};
+    use libpzip::codec::compress_memory;
     let (z3, z15) = (compress_memory(Codec::Zstd, 3, 16 << 20), compress_memory(Codec::Zstd, 15, 16 << 20));
     assert!(z3 < z15 && z15 > 30 << 20 && z15 < 200 << 20, "{z3} {z15}");
 }
@@ -681,7 +634,7 @@ fn memory_limit_does_not_change_the_archive() {
 #[test]
 fn decompress_to_streams_the_same_bytes() {
     let pcap = generate(Scenario::Mixed, 10, 20);
-    let c = compress(&pcap, &Options { level: 1, strategy: Strategy { block_size: 64 << 10, ..Default::default() }, ..Default::default() }).unwrap();
+    let c = compress(&pcap, &fast(Strategy { block_size: 64 << 10, ..Default::default() })).unwrap();
     let ar = Archive::open(&c).unwrap();
     for f in [None, Some(Expr::parse("port 53").unwrap())] {
         let (want, ws) = ar.decompress(f.as_ref(), 2).unwrap();

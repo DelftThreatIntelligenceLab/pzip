@@ -103,33 +103,15 @@ fn xz_compress_with(data: &[u8], level: u32, nice_len: Option<u32>) -> Vec<u8> {
     enc.finish().expect("in-memory finish")
 }
 
-/// Brotli-compress `data`. As with xz, the window is clamped to the input size;
-/// brotli's standard maximum is 16 MiB (lgwin 24).
-pub fn brotli_compress(data: &[u8], level: u32) -> Vec<u8> {
-    let lgwin = (data.len() + 16).next_power_of_two().trailing_zeros().clamp(10, 24);
-    let params = brotli::enc::BrotliEncoderParams {
-        quality: level.min(11) as i32,
-        lgwin: lgwin as i32,
-        size_hint: data.len(),
-        ..Default::default()
-    };
-    let mut out = Vec::with_capacity(data.len() / 4 + 64);
-    brotli::BrotliCompress(&mut &data[..], &mut out, &params).expect("in-memory brotli");
-    out
-}
-
-/// Entropy coder used for every stream of an archive.
+/// Entropy coder of a stream: an archive has one for its header-side
+/// streams and one for its payload streams (FORMAT.md §2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub enum Codec {
     /// xz / LZMA2: best ratio.
     Xz,
-    /// zlib / deflate: much faster, weaker model and only a 32 KiB window.
-    Deflate,
-    /// Zstandard: tunable from deflate-like speed to near-xz ratios.
+    /// Zstandard: tunable from fast to near-xz ratios.
     #[default]
     Zstd,
-    /// Brotli: literals coded with context from the previous two bytes.
-    Brotli,
 }
 
 impl Codec {
@@ -137,9 +119,7 @@ impl Codec {
     pub fn name(self) -> &'static str {
         match self {
             Codec::Xz => "xz",
-            Codec::Deflate => "deflate",
             Codec::Zstd => "zstd",
-            Codec::Brotli => "brotli",
         }
     }
 
@@ -147,17 +127,14 @@ impl Codec {
     pub fn default_level(self) -> u32 {
         match self {
             Codec::Xz => 6,
-            Codec::Deflate => 6,
             Codec::Zstd => 19,
-            Codec::Brotli => 11,
         }
     }
 
     pub fn max_level(self) -> u32 {
         match self {
-            Codec::Xz | Codec::Deflate => 9,
+            Codec::Xz => 9,
             Codec::Zstd => 22,
-            Codec::Brotli => 11,
         }
     }
 }
@@ -165,14 +142,7 @@ impl Codec {
 pub fn compress(codec: Codec, data: &[u8], level: u32) -> Vec<u8> {
     match codec {
         Codec::Xz => xz_compress(data, level),
-        Codec::Deflate => {
-            let level = flate2::Compression::new(level.min(9));
-            let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(data.len() / 3 + 64), level);
-            enc.write_all(data).expect("in-memory write");
-            enc.finish().expect("in-memory finish")
-        }
         Codec::Zstd => zstd::bulk::compress(data, level.clamp(1, 22) as i32).expect("in-memory zstd"),
-        Codec::Brotli => brotli_compress(data, level),
     }
 }
 
@@ -196,11 +166,6 @@ pub fn compress_memory(codec: Codec, level: u32, len: usize) -> usize {
             let dict = (len.max(4096) as u64).next_power_of_two().min(1 << 26) as usize;
             if level >= 4 { dict * 11 } else { dict * 15 / 2 }
         }
-        Codec::Brotli => {
-            let win = 1usize << (len + 16).next_power_of_two().trailing_zeros().clamp(10, 24);
-            win * if level >= 10 { 6 } else { 2 }
-        }
-        Codec::Deflate => 300 << 10,
     }
 }
 
@@ -216,20 +181,8 @@ pub fn compress_headers(codec: Codec, data: &[u8], level: u32, nice_len: Option<
 pub fn decompress(codec: Codec, data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     match codec {
         Codec::Xz => xz_decompress(data, size_hint),
-        Codec::Deflate => {
-            let mut out = Vec::with_capacity(size_hint);
-            flate2::read::ZlibDecoder::new(data)
-                .read_to_end(&mut out)
-                .context("deflate decompression failed")?;
-            Ok(out)
-        }
         // `size_hint` is the exact stream size recorded in the archive.
         Codec::Zstd => zstd::bulk::decompress(data, size_hint).context("zstd decompression failed"),
-        Codec::Brotli => {
-            let mut out = Vec::with_capacity(size_hint);
-            brotli::BrotliDecompress(&mut &data[..], &mut out).context("brotli decompression failed")?;
-            Ok(out)
-        }
     }
 }
 
@@ -262,7 +215,7 @@ impl<W: Write + ?Sized> Write for Counting<'_, W> {
 /// in memory; returns the compressed size. Uses the settings of `compress`
 /// for a stream of `len` bytes, except that with `max_mem > 0` the coder
 /// takes at most about that much memory (a lower zstd level, a smaller xz
-/// dictionary or brotli window). The bytes may differ from `compress`'s, but
+/// dictionary). The bytes may differ from `compress`'s, but
 /// either decodes with `decompress`.
 pub fn compress_reader(codec: Codec, level: u32, r: &mut dyn Read, len: u64, w: &mut dyn Write, max_mem: usize) -> Result<u64> {
     if len == 0 {
@@ -296,19 +249,6 @@ pub fn compress_reader(codec: Codec, level: u32, r: &mut dyn Read, len: u64, w: 
             std::io::copy(&mut r, &mut enc)?;
             enc.finish()?;
         }
-        Codec::Deflate => {
-            let mut enc = flate2::write::ZlibEncoder::new(&mut cw, flate2::Compression::new(level.min(9)));
-            std::io::copy(&mut r, &mut enc)?;
-            enc.finish()?;
-        }
-        Codec::Brotli => {
-            let mut lgwin = (len + 16).next_power_of_two().trailing_zeros().clamp(10, 24);
-            while max_mem > 0 && lgwin > 16 && compress_memory(codec, level, (1usize << lgwin) - 16) > max_mem {
-                lgwin -= 1;
-            }
-            let params = brotli::enc::BrotliEncoderParams { quality: level.min(11) as i32, lgwin: lgwin as i32, size_hint: len as usize, ..Default::default() };
-            brotli::BrotliCompress(&mut r, &mut cw, &params)?;
-        }
     }
     Ok(cw.n)
 }
@@ -319,8 +259,6 @@ pub fn decompress_reader<'r>(codec: Codec, r: impl Read + 'r) -> Result<Box<dyn 
     Ok(match codec {
         Codec::Zstd => Box::new(zstd::stream::read::Decoder::with_buffer(r)?),
         Codec::Xz => Box::new(xz2::read::XzDecoder::new(r)),
-        Codec::Deflate => Box::new(flate2::bufread::ZlibDecoder::new(r)),
-        Codec::Brotli => Box::new(brotli::Decompressor::new(r, 64 << 10)),
     })
 }
 
@@ -448,14 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn deflate_roundtrip() {
-        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        let c = compress(Codec::Deflate, &data, 6);
-        assert!(c.len() < data.len() / 10);
-        assert_eq!(decompress(Codec::Deflate, &c, 0).unwrap(), data);
-    }
-
-    #[test]
     fn zstd_roundtrip() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         for level in [1, 3, 19] {
@@ -463,18 +393,6 @@ mod tests {
             assert!(c.len() < data.len() / 10);
             assert_eq!(decompress(Codec::Zstd, &c, data.len()).unwrap(), data);
         }
-    }
-
-    #[test]
-    fn brotli_roundtrip() {
-        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        for level in [0, 5, 11] {
-            let c = compress(Codec::Brotli, &data, level);
-            assert!(c.len() < data.len() / 10);
-            assert_eq!(decompress(Codec::Brotli, &c, data.len()).unwrap(), data);
-        }
-        assert_eq!(decompress(Codec::Brotli, &compress(Codec::Brotli, &[], 11), 0).unwrap(), b"");
-        assert!(decompress(Codec::Brotli, b"not brotli", 0).is_err());
     }
 
     #[test]

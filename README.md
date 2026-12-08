@@ -1,36 +1,61 @@
 # pzip
 
 Faster, smaller and searchable compression for classic PCAPs using standard
-codecs. By reordering and indexing flows, pzip can achieve smaller and faster
-compression using the same algorithms normally used for compression, while
-providing the ability to search without decompressing and allowing for
-decompressing specific flows.
+codecs.
 
-We have made pzip available as a standalone CLI, and as a library (libpzip) for
-Rust, C/C++, and Go (WIP), allowing you to integrate this into existing tooling
-that works with PCAPs and archives.
+By reordering and indexing flows before handing them to the same codecs you
+would normally use, pzip compresses classic PCAPs smaller and faster than those
+codecs manage on their own, and because the flow index stays in the archive, you
+can search it and decompress just the flows you need without unpacking the rest.
+
+If you would rather build pzip into tooling that already works with PCAPs and
+archives than call it from the command line, we also make it available as a
+library (libpzip), currently for Rust, with C/C++ and Go bindings still in the
+works.
+
+How much pzip gains depends on how much structure the traffic leaves for it to
+find, which is why we measured it on four datasets that range from mostly
+payload to mostly headers. On the office captures of FIRST 2015, whose payloads
+make up 84% of the bytes and barely compress (`xz -9` manages 1.31×), pzip is 3%
+smaller than `xz -9` while compressing 54× faster. On the honeypot tap, whose
+300 MB come from about 120 flows per capture carrying repetitive filler
+payloads, `--profile archive` shrinks the capture to under 1 MB, 3.7× smaller
+than `xz -9`. The synthetic mixed captures
+show the other side of this: their payloads compress well on their own, so there
+the codec matters more than the restructuring, and the default profile's zstd
+(2.11×) falls behind `xz -9` (2.19×) until `--profile archive` brings xz to the
+restructured streams (2.25×).
 
 | dataset | | `gzip -9` | `xz -9` | `pzip` | `pzip --profile archive` |
 |---|---|--:|--:|--:|--:|
-| **FIRST 2015**, 58 captures, 4.38 GB | ratio | 1.22× | 1.31× | 1.36× | **1.36×** |
-| | compress | 50 MB/s | 3.9 MB/s | **142 MB/s** | 8.3 MB/s |
-| | decompress | 244 MB/s | 39 MB/s | **1,272 MB/s** | 116 MB/s |
-| **honeypot tap**, 3 captures, 300 MB | ratio | 37.6× | 84.1× | 278× | **315×** |
-| | compress | 127 MB/s | 37 MB/s | **559 MB/s** | 119 MB/s |
-| | decompress | 470 MB/s | 858 MB/s | **2,330 MB/s** | 1,567 MB/s |
-| **synthetic mixed**, 5 captures, 152 MB | ratio | 1.96× | 2.19× | 2.14× | **2.25×** |
-| | compress | 44 MB/s | 3.3 MB/s | **64 MB/s** | 4.2 MB/s |
-| | decompress | 283 MB/s | 67 MB/s | **1,379 MB/s** | 121 MB/s |
-| **synthetic telescope**, 1M packets, 78 MB | ratio | 2.24× | 2.63× | 3.26× | **3.39×** |
-| | compress | 4.7 MB/s | 3.1 MB/s | **54 MB/s** | 6.7 MB/s |
-| | decompress | **273 MB/s** | 76 MB/s | 221 MB/s | 72 MB/s |
+| **FIRST 2015**, 58 captures, 4.38 GB | ratio | 1.22× | 1.31× | 1.36× | **1.37×** |
+| | compress | 46 MB/s | 3.5 MB/s | **190 MB/s** | 7.9 MB/s |
+| | decompress | 217 MB/s | 36 MB/s | **733 MB/s** | 109 MB/s |
+| **honeypot tap**, 3 captures, 300 MB | ratio | 37.6× | 84.1× | 273× | **313×** |
+| | compress | 122 MB/s | 33 MB/s | **458 MB/s** | 105 MB/s |
+| | decompress | 477 MB/s | 800 MB/s | **1,816 MB/s** | 1,264 MB/s |
+| **synthetic mixed**, 5 captures, 152 MB | ratio | 1.96× | 2.19× | 2.11× | **2.25×** |
+| | compress | 43 MB/s | 3.1 MB/s | **118 MB/s** | 4.1 MB/s |
+| | decompress | 234 MB/s | 63 MB/s | **826 MB/s** | 103 MB/s |
+| **synthetic telescope**, 1M packets, 78 MB | ratio | 2.24× | 2.63× | 3.37× | **3.65×** |
+| | compress | 4.9 MB/s | 3.0 MB/s | **78 MB/s** | 8.5 MB/s |
+| | decompress | 269 MB/s | 72 MB/s | **301 MB/s** | 68 MB/s |
+
+FIRST 2015 is the public *Hands-on Network Forensics* training set of office
+traffic, the honeypot tap is a client-side capture in front of an HTTP server,
+and we generated the synthetic captures with `libpzip/examples/gen_corpus.rs`.
+
+We measured every number with one thread (`-j 1`, `xz -T1`) as the best of 3
+runs (2 for FIRST), compressing to a file and decompressing to `/dev/null`, on a
+5-core VM with 2 GB of memory and format v7.
 
 ## Usage
 
-It's not very different from other compression solutions, aside from the fact
-that it allows you to search and filter. The `search` and filter (`-f`) option
-might be useful for analysts and researchers, while `merge` can be used as part
-of an automated cronjob to shrink storage.
+Where pzip differs from other compression tools is that it lets you search and
+filter, even though compressing and decompressing work just as you'd expect.
+Searching and filtering (`-f`) are mostly for analysts and researchers digging
+through captures, while `merge` is meant for the automated side, as part of a
+cronjob that keeps storage in check.
 
 ```sh
 pzip compress capture.pcap                  # regular compression
@@ -49,273 +74,187 @@ pzip search -f "host 198.51.100.7" archives/ -o hits.pcap   # ... and their pack
 # merge archives, further optimizing storage
 pzip merge a.pz b.pz c.pz -o day.pz             # merges packets and reindexes
 
-# preset profiles optimizing for various contexts
+# profiles trading speed for size (default: zstd 9)
+pzip compress --profile ht capture.pcap         # zstd 3: highest throughput
 pzip compress --profile archive capture.pcap    # xz -6: smallest, for low-throughput archival
-pzip compress --profile telescope tel.pcap      # discard ip-index, use bloom filters instead
 pzip compress --strip-tls capture.pcap          # lossy: drop TLS application data
 ```
 
+Searching is cheap because pzip only opens an archive when its summary can't
+rule the query out: on the 58 FIRST archives (3.2 GB, not in the page cache),
+finding the 12 that contain a given host takes 34 ms.
+
 ## Getting Started
 
-pzip is built from source with Cargo, which needs Rust 1.85 or newer and a C
-compiler (xz is linked statically). From a clone of this repository:
+You build pzip from source with Cargo, which needs Rust 1.85 or newer and a C
+compiler, since pzip links xz statically. From a clone of this repository:
 
 ```sh
 cargo install --path pzip       # installs pzip to ~/.cargo/bin
 ```
 
-Like xz, `pzip compress` deletes the original once the archive has been
-verified to decompress to an identical copy; `-k` keeps it.
-
-### Memory
-
-Without a bound, the capture is memory-mapped while it is compressed (so it
-must not change until `pzip compress` finishes), and compression peaks at
-about 4× the capture size for captures of small packets such as telescope
-traffic, about 2.5× for mixed traffic, plus about 70 MB per thread at zstd 15
-and 16M blocks.
-
-`-M` bounds the peak resident memory of `compress`, `decompress` and `merge`
-regardless of the input size. Captures and archives are then read as files,
-and whatever grows with the input is sorted on disk, in a temporary directory
-next to the output (`--tmp-dir` to choose another, removed when done):
-
-```sh
-pzip compress -M 512M day.pcap            # stays below 512 MiB, any capture size
-pzip decompress -M 256M day.pcap.pz
-pzip merge -M 1G a.pz b.pz c.pz -o all.pz # a streaming merge
-```
-
-The archive is byte for byte the one pzip writes without `-M`. Two
-exceptions keep the bound fixed, and pzip prints a note when either happens:
-a capture with more distinct addresses than the bound can build the address
-filter for (about 40 bytes each) goes without it, so `pzip search` has to open
-that archive instead of ruling it out from its summary; and a flow index or
-flow-id column too large to compress in one piece within the bound is
-compressed in parts, which decodes the same but gives slightly different bytes.
-
-The bound has a floor: one block being compressed and its coder, about
-135 MiB at zstd 15 with 4M blocks; pzip refuses a lower bound up front and
-says what it needs (`--block-size 1M` lowers it). Bounded compression stores
-packets in flow or service order (not `--order arrival`) with per-block
-metadata (the default) and reads the capture twice, so the input must be a regular file. It is 2–5× slower than
-unbounded compression of a capture that fits in memory. See
-bench/EXPERIMENTS.md.
+Like xz, `pzip compress` deletes the original once it has verified that the
+archive decompresses to an identical copy, unless you pass `-k` to keep it.
 
 ## How it works
 
-The byte-level archive format is specified in [docs/FORMAT.md](docs/FORMAT.md),
-but we combine several techniques to structure the PCAP data such that
-compression algorithms have an easier time finding similar blocks:
+pzip uses what we know about network traffic to rearrange and predict a capture
+before handing it to a standard codec (zstd or xz), because a general-purpose
+compressor on its own sees very little of that structure. To gzip or xz, a pcap
+is one long stream of bytes in which the packets of thousands of conversations
+interleave, each one a timestamp, a few dozen bytes of headers and then a
+payload, so it can only exploit repetitions that happen to sit close together.
+How much this leaves on the table shows on the honeypot tap, which `xz -9`
+compresses 84× and the same xz, after pzip has restructured the capture, 313×.
 
-1. **Separating Headers and Payloads**: Headers (up to L4), payloads, header
-   lengths, timestamps, caplens and origlens each go into their own stream
-   (`columns`), so codecs don't have to compress, for example, HTTP payloads
-   and TCP headers in the same context.
+### Why it compresses better
 
-2. **Flow-level Index**: Packets are grouped by flow, their bidirectional
-   5-tuple (`--order`), so a flow's payloads end up contiguous, close to the
-   reassembled stream. The original order is rebuilt from a per-packet
-   flow-id column, so no permutation is stored. Whole flows are packed into
-   independently compressed blocks of about 16 MB (`--block-size`), and an
-   index records every flow's endpoints, packet and byte counts, and first
-   and last timestamps. A filtered read only decompresses the blocks holding
-   matching flows, and the index doubles as context: addresses and ports in the
-   headers become a single direction byte, and timestamps are stored relative
-   to the flow's start.
+The first thing we do is group packets by flow, meaning by their bidirectional
+5-tuple, so that the headers of one conversation end up back to back and its
+payloads read almost like the reassembled stream. To put everything back in
+order we keep one flow id per packet instead of a full permutation, and because
+consecutive packets mostly belong to the same few flows, those ids compress to
+under a bit per packet (7.5 KB for the 99,592 packets of one tap capture).
 
-3. **Header Stream Layout**: Within a block, headers are grouped by length,
-   so packets of the same kind (pure ACKs, data segments, DNS queries) sit
-   together, and each group is stored field by field: all MACs, then all IP
-   ids, and so on (`--header-layout columns`, the default; `groups` keeps
-   whole headers, `rows` does neither).
+We then split each packet into its headers and its payload and put those,
+together with the record metadata, into separate streams, since there is little
+to gain from asking a codec to model TCP headers and HTTP bodies in the same
+context. Within the header stream we go one step further and group headers by
+length, which in practice means by layout, and store them field by field, so
+that all the source MACs sit together, then all the IP ids, and so on.
 
-4. **Delta Transforms**: Per flow direction, header fields are stored
-   relative to a prediction (`delta`): the TCP sequence number from the
-   previous one plus the bytes sent; the ack as one of the peer's last few
-   segment ends; window, IPv4 id and MACs from the previous packet; TSval
-   from the previous one plus the elapsed time at the sender's clock rate;
-   TSecr from the peer's last TSval; SACK blocks relative to the ack; IP
-   and UDP lengths from the captured length. In a steady flow these fields
-   become runs of zeros. `--delta-coding` picks the predictions, as names
-   joined by `+`: `mac`, `ipid`, `seq`, `ack`, `ack-rank`, `win`, `ts`,
-   `ts-clock`, `sack`, `len`, and `roles` (flow index endpoints stored as
-   initiator and responder); `all` is the default, `none` turns them off.
+For each of the header fields that change from packet to packet, we predict the
+value from earlier packets of the same flow. A sequence number is usually the
+previous one plus the bytes that were sent, an ack usually acknowledges one of
+the peer's last few segments, SACK blocks sit just above the ack, pzip can
+recompute checksums from the packet itself, and the flow index already holds the
+addresses and ports. So we store each of these fields as its difference from the
+prediction, which in a steady flow turns into long runs of zeros, and timestamps
+get the same treatment as steps from the flow's previous packet.
 
-5. **Checksums**: IPv4, TCP and UDP checksums are recomputed and replaced by
-   a code (`csum`): 0 if valid, 1 for a transmit-offload placeholder, and a
-   unique code otherwise, so that the transform stays lossless.
+Finally, because clients fetch the same image or software update over several
+connections, we look for payload chunks that occur in more than one block and
+store them only once, in a shared store that every block can refer to. How much
+this saves depends on the traffic: across our evaluation corpus, archives
+without it are 1.8% larger, but on its intrusion-detection capture they are
+51% larger.
 
-6. **Long-range Dedup**: Because blocks are compressed independently, the
-   codec can't see content repeated across them (the same object fetched
-   over two connections). Payload chunks (content-defined, ~190 B) that occur
-   in two or more blocks move into a shared store, of which a query loads
-   only the parts it needs. Disable with `--no-dedup`.
+None of this loses information, since the decoder can undo every transform using
+only what it already has at that point (earlier packets in the same block and
+the flow index), and so decompression gives you back the capture byte for byte,
+corrupt checksums and truncated packets included.
 
-7. **Parallelization**: Blocks, and the streams within them, are compressed
-   independently, so compression and decompression use all cores (`-j`).
+### Why it is fast and searchable
 
-The codec and level come from the profile (`--profile`), and `-c` / `-l`
-override them:
+Speed and searchability both come from cutting the packets into blocks of about
+16 MiB and compressing every stream of every block on its own, which means
+compression and decompression can use all your cores, and a reader only has to
+decompress the blocks it actually needs.
 
-| profile | codec | other settings | for |
-|---|---|---|---|
-| `default` | zstd 12 | | general use: within ~1% of the `archive` profile on the FIRST captures at 15–20× the compression speed |
-| `telescope` | zstd 15 | no addresses in the flow index, per-block address filters | network telescopes, scans (see below) |
-| `archive` | xz -6 | header streams searched for longer matches (`nice_len` 128) | smallest output when throughput doesn't matter |
+To know which blocks those are, every archive carries a flow index that records
+each flow's endpoints, protocol, packet and byte counts and time range, while
+each block records which range of flows it holds. That way pzip decides a filter
+like `host`, `port` or `bytes > 10M` per flow from the index before it reads any
+packet data; only `time`, `src` and `dst` need to look at the packets
+themselves.
 
-| codec | `-l` range | character |
-|---|---|---|
-| `zstd` | 1–22 | fast, tunable; fastest decompression. `-c zstd` alone means level 19 under the `archive` profile |
-| `xz` | 0–9 (6) | smallest output; slowest. 7–9 give the same output as 6, because pzip sizes the dictionary to each stream |
-| `brotli` | 0–11 (11) | literals coded with context from the previous two bytes; at 11 the smallest output, but compression is very slow (about 1 MB/s per stream). Decompresses 1.4–2.7× faster than xz |
-| `deflate` | 0–9 (6) | 32 KiB window; widest decoder availability |
+pzip writes the directory that points to all of this last, at the end of the
+file, so that it can stream everything else out in one pass. And because the
+directory starts with the capture's time span and a compact address filter,
+`pzip search` can rule out an archive whose filter doesn't contain the host, or
+whose time span misses the window, after reading just those first few bytes,
+without decompressing anything at all.
 
-Set `PZIP_TRACE=1` to print per-phase timings and the largest
-streams.
+### File layout
 
-### Filter language
+The layout is easiest to read from the bottom up, because that is how a reader
+goes through it, starting at the footer, which points to the directory, which in
+turn holds the summary (time span and address filter) and the offset of every
+stream. From there, a full decompression decodes the flow ids and the flow
+index, then each block, and interleaves the packets back into their original
+order, while a filtered one decodes only the flow index, picks the flows that
+match and reads just the blocks whose flow range covers them.
 
-Predicates, combined with `and`, `or`, `not` and parentheses:
+```text
+  [H] header-side stream: xz if HEADER_XZ, else zstd    each stream compressed
+  [P] payload-side stream: xz if PAYLOAD_XZ, else zstd  on its own, located by
+  uvarint = LEB128, container integers little-endian    the directory
 
-| predicate | matches |
-|---|---|
-| `host IP`, `net CIDR`, `port N`, `proto tcp\|udp\|icmp\|icmp6\|N` | flows by endpoint or protocol, in either direction |
-| `src` / `dst` before `host`, `net` or `port` | single packets by sender or receiver, as in BPF; `src or dst` is the default, `src and dst` needs both |
-| `packets CMP N` (`pkts`) | flows by packet count |
-| `bytes CMP SIZE` | flows by captured bytes; `SIZE` takes `K`, `M`, `G` (×1024) |
-| `duration CMP SPAN` (`dur`) | flows by time between their first and last packet; `SPAN` takes `ns`, `us`, `ms`, `s` (default), `m`, `h`, `d` |
-| `start CMP TIME`, `end CMP TIME` | flows by the time of their first or last packet |
-| `time CMP TIME`, `time FROM .. TO` | single packets by timestamp; `FROM .. TO` keeps FROM ≤ time < TO |
-
-`CMP` is `=`, `!=`, `<`, `<=`, `>` or `>=`. `TIME` is a UTC date and time
-(`2015-04-01`, `2015-04-01T17:30`, `2015-04-01T17:30:05.25Z`) or Unix seconds
-(`1427909030.5`). Packets that couldn't be dissected (ARP etc.) match `time`
-and negated predicates only.
-
-```sh
-pzip d capture.pz -o slice.pcap -f "time 2015-04-01T17:30 .. 2015-04-01T17:35"
-pzip d capture.pz -o big.pcap -f "proto tcp and bytes > 10M"
-pzip d capture.pz -o out.pcap -f "src net 10.0.0.0/8 and dst port 53"
-pzip info capture.pz --flows -f "dur > 5m or packets > 10000"
+ offset 0
+ ┌──────────────────────────────────────────────────────────────────────┐
+ │ HEAD                                                       31 bytes  │
+ │   magic        "PZIP"                                         4 B    │
+ │   version      0x07                                           1 B    │
+ │   flags        u16: TLS_STRIPPED  TS_SPLIT  DEDUP             2 B    │
+ │                     SERVICE_ORDER HEADER_XZ PAYLOAD_XZ               │
+ │   pcap header  the input's 24-byte global header, verbatim   24 B    │
+ │                (record byte order, µs/ns unit, link type)            │
+ ├──────────────────────────────────────────────────────────────────────┤
+ │ GLOBAL STREAMS                                                       │
+ │ ┌──────────────────────────────────────────────────────────────────┐ │
+ │ │ 0 flow ids      [H] one uvarint per packet, original order,      │ │
+ │ │                     move-to-front coded: the packet's flow       │ │
+ │ ├──────────────────────────────────────────────────────────────────┤ │
+ │ │ 1 flow index    [H] one entry per flow, stored as columns:       │ │
+ │ │                     family + protocol, initiator / responder     │ │
+ │ │                     address and port, packet count, byte count,  │ │
+ │ │                     first timestamp, duration, time exceptions   │ │
+ │ ├──────────────────────────────────────────────────────────────────┤ │
+ │ │ 2 chunk lengths [H] uvarint length per dedup chunk  (DEDUP only) │ │
+ │ └──────────────────────────────────────────────────────────────────┘ │
+ ├──────────────────────────────────────────────────────────────────────┤
+ │ BLOCK 0         packets in storage order (grouped by flow),          │
+ │                 about 16 MiB of raw packet data                      │
+ │ ┌──────────────────────────────────────────────────────────────────┐ │
+ │ │ header lengths  [H] uvarint per packet: size of the header part  │ │
+ │ │                     (link + IP + TCP/UDP headers)                │ │
+ │ ├──────────────────────────────────────────────────────────────────┤ │
+ │ │ headers         [H] header parts after the checksum, delta and   │ │
+ │ │                     address transforms; grouped by header        │ │
+ │ │                     length, then laid out field by field         │ │
+ │ ├──────────────────────────────────────────────────────────────────┤ │
+ │ │ payloads        [P] the rest of every packet, concatenated;      │ │
+ │ │                     with DEDUP, shared chunks are cut out        │ │
+ │ ├──────────────────────────────────────────────────────────────────┤ │
+ │ │ metadata        [H] three columns, one value per packet:         │ │
+ │ │                     timestamp delta │ caplen │ origlen − caplen  │ │
+ │ ├──────────────────────────────────────────────────────────────────┤ │
+ │ │ dedup refs      [H] (gap, chunk id) pairs: where to splice store │ │
+ │ │                     chunks back into the payloads  (DEDUP only)  │ │
+ │ └──────────────────────────────────────────────────────────────────┘ │
+ ├──────────────────────────────────────────────────────────────────────┤
+ │ BLOCK 1 … BLOCK n−1           the same 4 (or 5 with DEDUP) streams   │
+ ├──────────────────────────────────────────────────────────────────────┤
+ │ DEDUP STORE BLOCKS                                     (DEDUP only)  │
+ │   store 0 … m−1   [P] about 1 MiB each: payload chunks that occur in │
+ │                       two or more blocks, concatenated in id order   │
+ ├──────────────────────────────────────────────────────────────────────┤ ◄─ directory offset
+ │ DIRECTORY                                  uncompressed, uvarints    │
+ │   time range    earliest timestamp, span                             │
+ │   filter        address filter (binary fuse), length-prefixed:       │
+ │                 "might address X be in this capture?"                │
+ │   counts        npackets, nflows                                     │
+ │   trailer       bytes after the last complete pcap record,           │
+ │                 length-prefixed, verbatim                            │
+ │   globals       3 × stream ref (offset, compressed len, raw len)     │
+ │   blocks        nblocks × { first position, packet count,            │
+ │                             flow range, 4|5 × stream ref }           │
+ │   store         nstore × { first chunk id, chunk count,              │
+ │                            stream ref }               (DEDUP only)   │
+ ├──────────────────────────────────────────────────────────────────────┤ ◄─ EOF − 12
+ │ FOOTER                                                     12 bytes  │
+ │   dir offset    u64 LE: where the directory starts            8 B    │
+ │   magic         "PZIP"                                        4 B    │
+ └──────────────────────────────────────────────────────────────────────┘ EOF
 ```
 
-Everything except `time`, `src` and `dst` is decided per flow from the flow
-index, so only the blocks holding matching flows are decompressed. With
-`time`, the blocks of every flow active in the window are read and their
-packets checked one by one; with `src`/`dst`, those of every flow with a
-matching endpoint (the index doesn't record which side sent how many
-packets).
+## Documentation
 
-### Address lookups and high-cardinality captures
-
-Every archive carries an address filter of all IP addresses in the capture
-(a binary fuse filter, stored uncompressed at the start of the directory):
-8-bit fingerprints, about 9 bits per address, 0.39% false positives.
-`--filter-bits` changes the fingerprint width (false positives 2⁻ᵇⁱᵗˢ),
-0 drops it.
-
-`pzip search` finds the archives with packets matching a filter, among
-files and directories (searched recursively for `*.pz`), and prints their
-paths. Each archive is checked as cheaply as the filter allows:
-
-1. its summary at the start of the directory (time span and address
-   filter): an absent host or a time window outside the capture rules it
-   out, a window around the whole capture rules it in, without opening it;
-2. its flow index: a flow whose packets all match (`host`, `port`,
-   `bytes > ...` with addresses in the index) settles it without
-   decompressing a block;
-3. only then the blocks of the flows that may match.
-
-Archives are memory-mapped, so only these parts are read from disk. On the
-58 FIRST captures (3.1 GB of archives, not in the page cache), a host
-search takes 0.06 s, `bytes > 50M` 0.25 s.
-
-```sh
-pzip search -f "host 198.51.100.7" captures/                   # paths of matching archives
-pzip search -f "time 2015-04-01T17:30 .. 2015-04-01T17:35" captures/ -o window.pcap
-pzip search -f "port 53 and bytes > 1M" captures/2015-03-*/ -o dns.pcap
-```
-
-With `-o`, the matching packets of all archives are also merged into one
-pcap in timestamp order (all archives must share a link type and timestamp
-unit). Paths go to standard output, counts to standard error; the exit
-status is 1 if nothing matched.
-
-`pzip merge` combines archives into one, for example a day's hourly
-captures: packets in timestamp order, or with `--append` one archive after
-another. It decompresses the inputs and compresses the result again, so it
-takes the same options as `compress` and can also change the profile
-(`pzip merge --profile archive ...`). Five FIRST captures of one day
-(560 MB of archives, 923,521 packets) merge in 8 s.
-
-Filtered decompression uses the same filter: a `host` query for an absent
-address returns at once without reading anything else.
-
-In network-telescope data nearly every packet is its own flow, from its own
-source to its own port, and the flow index grows to about half the archive.
-`--profile telescope` (or `--index ports`) keeps the IP addresses out of
-the index. Ports and protocol stay there and are still removed from the
-packet headers; the addresses stay in the headers; each block gets a small
-address filter (4-bit fingerprints, `--block-filter-bits`) that `host` queries
-use to pick blocks. On a 2-million-packet synthetic telescope capture
-(`Scenario::Telescope`, 157 MB, 10 threads):
-
-| codec | layout | archive | flow index | one-off `host` query |
-|---|---|---:|---:|---:|
-| zstd 12 | full index (default) | 48.26 MB | 22.97 MB | 0.17 s |
-| zstd 15 | IPs dropped (`--profile telescope`) | 48.35 MB | 9.62 MB | 0.18 s |
-| xz 6 | full index (`--profile archive`) | 46.47 MB | 21.59 MB | 0.96 s |
-| xz 6 | IPs dropped | 46.58 MB | 9.09 MB | 0.64 s |
-
-With zstd the large index decodes quickly, so dropping the IPs mainly
-shrinks what a query has to read and hold in memory; with xz it also makes
-queries a third faster.
-
-### `--strip-tls` (lossy)
-
-TCP flows whose stream starts with a TLS handshake record are reassembled by
-sequence number, which handles reordering and retransmissions. The bodies of
-`application_data` records are zeroed, and packets that end in application
-data are truncated: caplen shrinks and origlen is kept, just like a snaplen
-cut. Handshake, alert and ChangeCipherSpec records stay intact.
-
-Caveats:
-- TLS 1.3 sends its encrypted handshake messages as application data, so they
-  are removed too.
-- QUIC is not handled.
-- Data after a capture gap can't be classified, so it is kept.
-
-## Benchmarks
-
-`pzip bench` runs a matrix of strategies over the same container code, so any
-size difference comes only from the technique that was toggled. Every
-variant runs with every codec given by `--codec` (default `xz:6,zstd:12`),
-and is compared with that codec on the raw pcap:
-
-| variant | sort | columns | delta | csum | local meta | index | blocks |
-|---|---|---|---|---|---|---|---|
-| `plain` | the codec alone on the whole pcap (baseline for that codec) |||||||
-| `sort` | ✓ | | | | | | 1 |
-| `sort+columns` | ✓ | ✓ | | | | | 1 |
-| `sort+columns+delta` | ✓ | ✓ | ✓ | | | | 1 |
-| `sort+columns+delta+csum` | ✓ | ✓ | ✓ | ✓ | | | 1 |
-| `sort+columns+delta+csum+local` | ✓ | ✓ | ✓ | ✓ | ✓ | | 1 |
-| `no-sort+columns+delta+csum` | | ✓ | ✓ | ✓ | | | 1 |
-| `indexed@single` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | 1 |
-| `indexed@<size>` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `--block-sizes` |
-| `indexed@<size>/no-dedup`, `/order-services`, `/index-ports` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `--block-sizes` |
-| `telescope@<size>` | `Strategy::telescope()` |||||| `--block-sizes` |
-| `indexed@single/no-flow-ctx`, `/header-rows`, `/groups` | ablations of single v5 transforms |||||| 1 |
-| `indexed@single/delta-v5`, `/delta-no-<name>` | the v5 predictions only, and every v6 prediction left out on its own (`--delta-coding`) |||||| 1 |
-
-Head-to-head evaluations against gzip and xz on real captures, with charts, are
-in [bench/eval/](bench/eval/README.md). On FIRST 2015 forensics captures (4.38
-GB), pzip is 2–3% smaller than `xz -9`, 1.6× faster to compress and 3× faster to
-decompress. On header-heavy tap traffic it is 70% smaller than `xz -9` (73% with
-`--profile archive`).
-
-All results, dead ends and conclusions are logged in
-[bench/EXPERIMENTS.md](bench/EXPERIMENTS.md). Research helpers: `cargo run
---release -p libpzip --example header_entropy -- file.pcap` shows which header
-bytes still carry entropy after the transforms.
+If you want to go further than this overview, the [guide](docs/GUIDE.md) covers
+memory use and the `-M` bound, the techniques and codecs in detail, the filter
+language, searching and merging archives, `--strip-tls` and the benchmark
+harness, while [docs/FORMAT.md](docs/FORMAT.md) specifies the archive format
+down to the byte, with the reasoning behind each choice in §10. We logged every
+experiment, dead end and conclusion that shaped the format in
+[bench/EXPERIMENTS.md](bench/EXPERIMENTS.md), and you can find the evaluations,
+with charts, in [bench/eval/](bench/eval/README.md).

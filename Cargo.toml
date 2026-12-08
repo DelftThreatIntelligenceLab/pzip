@@ -14,12 +14,10 @@ libc = "0.2"
 memmap2 = "0.9.5"
 hashbrown = { version = "0.15", default-features = false }
 etherparse = "0.21.0"
-flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 xz2 = { version = "0.1.7", features = ["static"] }
 zstd = { version = "0.14.3", features = ["experimental"] }
-brotli = "=8.0.4"
 
 [profile.release]
 lto = true

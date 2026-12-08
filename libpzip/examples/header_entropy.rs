@@ -25,13 +25,13 @@ fn main() {
 
     let mut lens: HashMap<usize, usize> = HashMap::new();
     let mut counts: HashMap<(usize, u8), usize> = HashMap::new();
-    let mut ctx = DeltaCtx::new(1_000_000, libpzip::delta::DeltaCoding::ALL);
+    let mut ctx = DeltaCtx::new();
     for &i in &order {
         let p = &pcap.packets[i];
         let dis = dissect(lt, &p.data);
         let mut d = p.data.clone();
         checksum_encode(&mut d, &dis);
-        ctx.encode(&mut d, &dis, p.ts_sec as u64 * 1_000_000 + p.ts_frac as u64);
+        ctx.encode(&mut d, &dis);
         *lens.entry(dis.hdr_len).or_default() += 1;
         let target = want.unwrap_or(54);
         if dis.hdr_len == target {

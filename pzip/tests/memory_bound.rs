@@ -1,5 +1,6 @@
-//! `-M`: the peak resident memory of `pzip compress`, `decompress` and
-//! `merge` stays below the bound, measured from outside the process.
+//! The memory bound: the peak resident memory of `pzip compress`,
+//! `decompress` and `merge` stays below `-M`, measured from outside the
+//! process, and the archive does not depend on the bound.
 
 #![cfg(target_os = "linux")]
 
@@ -43,11 +44,17 @@ fn memory_bound_holds_for_compress_decompress_and_merge() {
     std::fs::write(&input, &bytes).unwrap();
     let pz = d.join("t.pcap.pz");
 
+    // Without -M the capture fits in memory: the in-memory path's archive.
+    let free = d.join("free.pz");
+    let (ok, _) = run_peak(&["compress", "-k", "-p", "ht", "-b", "256K", s(&input), "-o", s(&free)]);
+    assert!(ok, "compress without -M failed");
+
     // Compress, verify and delete the original, as by default.
-    let (ok, peak) = run_peak(&["compress", "-p", "telescope", "-b", "256K", "-M", m, s(&input)]);
+    let (ok, peak) = run_peak(&["compress", "-p", "ht", "-b", "256K", "-M", m, s(&input)]);
     assert!(ok, "compress failed");
     assert!(peak <= LIMIT, "compress peaked at {} MiB", peak >> 20);
     assert!(!input.exists(), "verified original is removed");
+    assert!(std::fs::read(&pz).unwrap() == std::fs::read(&free).unwrap(), "the archive depends on the memory bound");
 
     let out = d.join("back.pcap");
     let (ok, peak) = run_peak(&["decompress", "-M", m, s(&pz), "-o", s(&out)]);
@@ -56,7 +63,7 @@ fn memory_bound_holds_for_compress_decompress_and_merge() {
     assert!(std::fs::read(&out).unwrap() == bytes, "decompressed capture differs");
 
     let merged = d.join("m.pz");
-    let (ok, peak) = run_peak(&["merge", "-p", "telescope", "-b", "256K", "-M", "64M", s(&pz), s(&pz), "-o", s(&merged)]);
+    let (ok, peak) = run_peak(&["merge", "-p", "ht", "-b", "256K", "-M", "64M", s(&pz), s(&pz), "-o", s(&merged)]);
     assert!(ok, "merge failed");
     assert!(peak <= 64 << 20, "merge peaked at {} MiB", peak >> 20);
 

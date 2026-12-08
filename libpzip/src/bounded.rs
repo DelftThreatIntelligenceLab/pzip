@@ -51,9 +51,9 @@
 
 use crate::addrfilter::{self, AddrFilter};
 use crate::archive::{
-    Archive, BlockCtx, BlockCfg, BlockPkt, BlockRef, ChunkLookup, DirBlock, DirSummary, F_COLUMNS, F_DEDUP, F_HAS_FIDS, F_HAS_INDEX, F_LOCAL_META,
-    F_NO_INDEX_ADDRS, F_SERVICE_ORDER, F_SORTED, F_TLS_STRIPPED, FlowEntry, FlowIdCoder, HEAD_LEN, MAGIC, Options, PacketOrder, ReadStats, STORE_BLOCK,
-    Strip, StreamRef, VERSION, archive_flags, build_block, encode_directory, normalize, pack_block, payload_stream,
+    Archive, BlockCtx, BlockCfg, BlockPkt, BlockRef, ChunkLookup, Coder, DirBlock, DirSummary, F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, FlowEntry,
+    FlowIdCoder, G_CHUNKS, G_FIDS, G_INDEX, MAGIC, NGLOBAL, Options, PacketOrder, ReadStats, STORE_BLOCK, Side, Strip, StreamRef, archive_flags,
+    build_block, encode_directory, encode_head, pack_block, payload_stream,
 };
 use crate::codec::{Codec, Trace, compress as compress_stream, compress_memory, compress_reader, par_map, par_map_chunked, put_ivarint, put_uvarint};
 use crate::dedup::decode_refs;
@@ -145,7 +145,7 @@ pub struct Report {
     /// Blocks compressed at once.
     pub jobs: usize,
     /// Whether the capture's address filter was written (false: too many
-    /// addresses for the bound, or none asked for).
+    /// addresses for the bound, or too large a filter for the archive).
     pub addr_filter: bool,
     /// How the archive differs from the one `compress` writes without a
     /// bound; empty when it is byte for byte the same.
@@ -155,9 +155,19 @@ pub struct Report {
 /// Memory of compressing one block: its records and per-packet state, its
 /// uncompressed streams, the grouped header copy, the compressed output and
 /// the coder.
-fn job_mem(codec: Codec, level: u32, block_size: usize, avg_pkt: usize) -> usize {
+/// The largest window a decoder of `codec` keeps (xz dictionaries are sized
+/// to the stream, at most 64 MiB; zstd frames at pzip's levels, 8 MiB).
+fn window_cap(codec: Codec) -> usize {
+    match codec {
+        Codec::Xz => 64 << 20,
+        Codec::Zstd => 8 << 20,
+    }
+}
+
+fn job_mem(opts: &Options, block_size: usize, avg_pkt: usize) -> usize {
     let pkts = block_size / avg_pkt.max(16) + 1;
-    compress_memory(codec, level, block_size) + 5 * block_size + pkts * 160
+    let coder = |c: Coder| compress_memory(c.codec, c.level, block_size);
+    coder(opts.header).max(coder(opts.payload)) + 5 * block_size + pkts * 160
 }
 
 // ---------------------------------------------------------------------------
@@ -173,9 +183,8 @@ const SVC_LEN: usize = 21;
 /// A flow's service key: bytes that sort as `archive::service_rank` orders
 /// flows, before its tie-break on flow id. Undissected traffic last, then
 /// protocol, service port (the lower port), IP version and the address of
-/// the endpoint with that port (zero without `addrs`, as the index has no
-/// addresses then).
-fn service_key(key: &Option<FlowKey>, addrs: bool) -> [u8; SVC_LEN] {
+/// the endpoint with that port.
+fn service_key(key: &Option<FlowKey>) -> [u8; SVC_LEN] {
     let mut b = [0u8; SVC_LEN];
     match key {
         None => b[0] = 1,
@@ -184,9 +193,7 @@ fn service_key(key: &Option<FlowKey>, addrs: bool) -> [u8; SVC_LEN] {
             b[1] = k.proto;
             b[2..4].copy_from_slice(&port.to_be_bytes());
             b[4] = k.v6 as u8;
-            if addrs {
-                b[5..].copy_from_slice(&host);
-            }
+            b[5..].copy_from_slice(&host);
         }
     }
     b
@@ -328,8 +335,6 @@ fn ts_of(p: PacketRef, unit: u64) -> u64 {
 /// `archive::encode_index`, one flow at a time, its sections in spill buffers.
 struct IndexWriter<'t> {
     sec: Vec<SpillBuf<'t>>,
-    addrs: bool,
-    roles: bool,
     prev_first: i64,
     next_exc: u64,
     id: u64,
@@ -337,8 +342,8 @@ struct IndexWriter<'t> {
 }
 
 impl<'t> IndexWriter<'t> {
-    fn new(tmp: &'t TempDir, mem: usize, addrs: bool, roles: bool) -> IndexWriter<'t> {
-        IndexWriter { sec: (0..10).map(|_| SpillBuf::new(tmp, mem / 10)).collect(), addrs, roles, prev_first: 0, next_exc: 0, id: 0, scratch: Vec::new() }
+    fn new(tmp: &'t TempDir, mem: usize) -> IndexWriter<'t> {
+        IndexWriter { sec: (0..10).map(|_| SpillBuf::new(tmp, mem / 10)).collect(), prev_first: 0, next_exc: 0, id: 0, scratch: Vec::new() }
     }
 
     fn put(&mut self, s: usize, f: impl FnOnce(&mut Vec<u8>)) -> Result<()> {
@@ -361,14 +366,12 @@ impl<'t> IndexWriter<'t> {
         match &fe.key {
             None => self.sec[0].extend(&[0])?,
             Some(k) => {
-                let swap = self.roles && fe.init_dir == 1;
+                let swap = fe.init_dir == 1;
                 self.sec[0].extend(&[if k.v6 { 6 } else { 4 } | if swap { 0x80 } else { 0 }, k.proto])?;
                 let w = if k.v6 { 16 } else { 4 };
                 let ((ia, ip), (ra, rp)) = if swap { ((k.b, k.pb), (k.a, k.pa)) } else { ((k.a, k.pa), (k.b, k.pb)) };
-                if self.addrs {
-                    self.sec[1].extend(&ia[..w])?;
-                    self.sec[2].extend(&ra[..w])?;
-                }
+                self.sec[1].extend(&ia[..w])?;
+                self.sec[2].extend(&ra[..w])?;
                 self.sec[3].extend(&ip.to_be_bytes())?;
                 self.sec[4].extend(&rp.to_be_bytes())?;
             }
@@ -431,7 +434,6 @@ fn buffered<'r>(r: impl Read + 'r) -> Box<dyn Read + 'r> {
 /// into memory if it fits `mem`, else into a temporary file read by section.
 struct IndexReader {
     sec: Vec<Box<dyn Read>>,
-    addrs: bool,
     prev_first: i64,
     /// The next exception: flow id and the earliest/latest time offsets.
     exc: Option<(u64, u64, u64)>,
@@ -441,8 +443,8 @@ struct IndexReader {
 
 impl IndexReader {
     fn open(ar: &Archive, tmp: &TempDir, mem: usize) -> Result<IndexReader> {
-        let s = ar.globals[4];
-        let mut src = ar.stream_reader(&s)?;
+        let s = ar.globals[G_INDEX];
+        let mut src = ar.stream_reader(&s, Side::Header)?;
         enum Store {
             Mem(Arc<[u8]>),
             File(PathBuf),
@@ -492,7 +494,7 @@ impl IndexReader {
         }
         ensure!(off <= s.raw, "corrupt flow index");
         sec.push(open_at(off, s.raw - off)?);
-        let mut r = IndexReader { sec, addrs: !ar.has(F_NO_INDEX_ADDRS), prev_first: 0, exc: None, id: 0, nflows: ar.nflows as u64 };
+        let mut r = IndexReader { sec, prev_first: 0, exc: None, id: 0, nflows: ar.nflows as u64 };
         r.exc = r.read_exc(0)?;
         Ok(r)
     }
@@ -520,10 +522,8 @@ impl IndexReader {
                 let proto = read_u8(&mut self.sec[0])?;
                 let w = if v6 { 16 } else { 4 };
                 let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
-                if self.addrs {
-                    self.sec[1].read_exact(&mut a[..w]).context("corrupt flow index")?;
-                    self.sec[2].read_exact(&mut b[..w]).context("corrupt flow index")?;
-                }
+                self.sec[1].read_exact(&mut a[..w]).context("corrupt flow index")?;
+                self.sec[2].read_exact(&mut b[..w]).context("corrupt flow index")?;
                 let mut p = [0u8; 2];
                 self.sec[3].read_exact(&mut p).context("corrupt flow index")?;
                 let pa = u16::from_be_bytes(p);
@@ -778,16 +778,7 @@ impl FlowTable {
 /// the in-memory path finds flows. `None` if the table would outgrow its
 /// share of the bound; the caller then uses `flows_by_sort`.
 #[allow(clippy::too_many_arguments)]
-fn flows_by_table<'t>(
-    input: &Path,
-    st: &crate::archive::Strategy,
-    bounds: &Bounds,
-    avail: usize,
-    threads: usize,
-    tmp: &'t TempDir,
-    plen: usize,
-    no_addrs: bool,
-) -> Result<Option<Flows<'t>>> {
+fn flows_by_table<'t>(input: &Path, bounds: &Bounds, avail: usize, threads: usize, tmp: &'t TempDir, plen: usize) -> Result<Option<Flows<'t>>> {
     // Alive while the capture is read: the table, the packet→flow sort and a
     // batch. Then the table is copied into the flow and address sorts.
     let mut table = FlowTable::new(bounds.cap(avail * 2 / 5));
@@ -825,7 +816,7 @@ fn flows_by_table<'t>(
                 return Ok(None);
             };
             val.clear();
-            val.extend_from_slice(&service_key(&key, !no_addrs)[..plen]);
+            val.extend_from_slice(&service_key(&key)[..plen]);
             val.extend_from_slice(&first.to_be_bytes());
             s2.push(&n.to_be_bytes(), &val)?;
             n += 1;
@@ -851,9 +842,7 @@ fn flows_by_table<'t>(
     for (fe, first) in table.chunks.into_iter().flatten() {
         s3.extend(&first.to_be_bytes())?;
         s3.extend(&encode_flow(&fe))?;
-        if st.filter_bits > 0
-            && let Some(k) = &fe.key
-        {
+        if let Some(k) = &fe.key {
             for a in addrfilter::flow_keys(k) {
                 if seen.insert(addrfilter::key_hash(&a)) && seen.len() >= set_max {
                     for h in seen.drain() {
@@ -872,17 +861,7 @@ fn flows_by_table<'t>(
 /// Stages 1 and 2 with sorts: (flow key, index) records group each flow's
 /// packets, and a walk over them gives each flow's statistics.
 #[allow(clippy::too_many_arguments)]
-fn flows_by_sort<'t>(
-    input: &Path,
-    st: &crate::archive::Strategy,
-    bounds: &Bounds,
-    avail: usize,
-    threads: usize,
-    tmp: &'t TempDir,
-    plen: usize,
-    no_addrs: bool,
-    trace: &Trace,
-) -> Result<Flows<'t>> {
+fn flows_by_sort<'t>(input: &Path, bounds: &Bounds, avail: usize, threads: usize, tmp: &'t TempDir, plen: usize, trace: &Trace) -> Result<Flows<'t>> {
     // 1. Dissect; sort (flow key, index).
     let mut rd = PcapStream::open(input, avail / 4)?;
     let (f, header) = (rd.format, rd.header);
@@ -948,9 +927,7 @@ fn flows_by_sort<'t>(
     let flush = |cur: &mut Option<(Vec<u8>, FlowEntry, u64, Vec<u8>)>, s3: &mut Sorter, s7: &mut Sorter, nflows: &mut usize| -> Result<()> {
         if let Some((_, fe, first, _)) = cur.take() {
             s3.push(&first.to_be_bytes(), &encode_flow(&fe))?;
-            if st.filter_bits > 0
-                && let Some(k) = &fe.key
-            {
+            if let Some(k) = &fe.key {
                 for a in addrfilter::flow_keys(k) {
                     s7.push(&addrfilter::key_hash(&a).to_be_bytes(), &[])?;
                 }
@@ -965,7 +942,7 @@ fn flows_by_sort<'t>(
         if cur.as_ref().is_none_or(|c| c.0 != k[..KEY_LEN]) {
             flush(&mut cur, &mut s3, &mut s7, &mut nflows)?;
             let fe = FlowEntry { key: key_from(&k[..KEY_LEN]), first_ts: t, min_ts: t, max_ts: t, init_dir: dir, ..Default::default() };
-            let mut prefix = service_key(&fe.key, !no_addrs)[..plen].to_vec();
+            let mut prefix = service_key(&fe.key)[..plen].to_vec();
             prefix.extend_from_slice(&i.to_be_bytes());
             cur = Some((k[..KEY_LEN].to_vec(), fe, i, prefix));
         }
@@ -984,28 +961,19 @@ fn flows_by_sort<'t>(
 }
 
 /// Compress the capture at `input` into an archive written to `w`, within
-/// `bounds`. Packets are stored in flow or service order (not
-/// `PacketOrder::Arrival`), with local metadata; the other strategy options
-/// apply as in `compress`.
+/// `bounds`: the same archive `compress` writes (see `Report::differs`).
 pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn Write) -> Result<Report> {
-    let st = normalize(opts.strategy)?;
-    ensure!(st.order != PacketOrder::Arrival, "compressing within a memory bound stores packets sorted by flow (not --order arrival)");
+    let st = opts.strategy;
     // Service order sorts packets by their flow's service key, then as flow
     // order does: flow order is service order with an empty key.
     let services = st.order == PacketOrder::Services;
     let plen = if services { SVC_LEN } else { 0 };
-    ensure!(!st.columns || st.local_meta, "compressing within a memory bound keeps timestamps and lengths per block (no --global-meta)");
     ensure!(st.block_size > 0, "compressing within a memory bound needs blocks (--block-size > 0)");
     let avail = bounds.avail()?;
     // Also enough to decompress the result again, as verification does.
-    let window_cap = match opts.codec {
-        Codec::Xz => 64 << 20,
-        Codec::Brotli => 16 << 20,
-        Codec::Zstd => 8 << 20,
-        Codec::Deflate => 64 << 10,
-    };
+    let window_cap = window_cap(opts.header.codec).max(window_cap(opts.payload.codec));
     let decode_floor = 4 * st.block_size + (st.block_size / 64 + 1) * 128 + 2 * STORE_BLOCK + window_cap + (1 << 20) + MIN_DECODE_SORT;
-    let floor = (job_mem(opts.codec, opts.level, st.block_size, 64) + MIN_SORT).max(decode_floor);
+    let floor = (job_mem(opts, st.block_size, 64) + MIN_SORT).max(decode_floor);
     ensure!(
         avail >= floor,
         "a memory bound of {} is too small for {} blocks at this level: it needs at least {}; raise -M or lower --block-size",
@@ -1016,20 +984,18 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
     let threads = opts.threads.max(1);
     let tmp = TempDir::new_in(&bounds.tmp_parent)?;
     let trace = Trace::new();
-    let no_addrs = st.index == crate::archive::FlowIndex::Ports;
-    let has_index = st.index != crate::archive::FlowIndex::None;
 
     // 1–2. Every flow with its statistics, and each packet's flow: with a
     // hash table if the flows fit, otherwise with sorts.
     let Flows { format: f, header, trailer, n, ts_split, t_min, t_max, data_bytes, nflows, s2, s3, s7 } =
-        match flows_by_table(input, &st, bounds, avail, threads, &tmp, plen, no_addrs)? {
+        match flows_by_table(input, bounds, avail, threads, &tmp, plen)? {
             Some(fl) => {
                 trace.phase("bounded: flow table");
                 fl
             }
             None => {
                 trace.phase("bounded: flow table does not fit");
-                flows_by_sort(input, &st, bounds, avail, threads, &tmp, plen, no_addrs, &trace)?
+                flows_by_sort(input, bounds, avail, threads, &tmp, plen, &trace)?
             }
         };
 
@@ -1055,7 +1021,7 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
     // 4. Storage order: flow ids, the flow index, blocks to a temporary file.
     let mut it5 = s5.finish(bounds.cap(avail * 3 / 10))?;
     let mut it3 = s3.finish(bounds.cap(avail / 10))?;
-    let mut index = IndexWriter::new(&tmp, bounds.cap(avail / 20), !no_addrs, st.delta.has(crate::delta::DeltaCoding::ROLES));
+    let mut index = IndexWriter::new(&tmp, bounds.cap(avail / 20));
     if services {
         // Flow ids follow first appearance, the storage order follows
         // services: number the flows and write the index in first-index
@@ -1066,11 +1032,9 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
         let mut val = Vec::new();
         while let Some((k, v)) = it3.next_record()? {
             let fe = decode_flow(v);
-            if has_index {
-                index.push(&fe)?;
-            }
+            index.push(&fe)?;
             let mut key = [0u8; SVC_LEN + 8];
-            key[..SVC_LEN].copy_from_slice(&service_key(&fe.key, !no_addrs));
+            key[..SVC_LEN].copy_from_slice(&service_key(&fe.key));
             key[SVC_LEN..].copy_from_slice(k);
             val.clear();
             val.extend_from_slice(&fid.to_le_bytes());
@@ -1096,19 +1060,7 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
     let mut cur_first = u64::MAX;
     let mut cur_flow = FlowEntry::default();
     let mut blk_flows: Option<Range<u32>> = None;
-    // The global streams are written before any block, so the per-block
-    // address filters (as `build_block` makes them) are built here.
-    let want_filters = st.block_filter_bits > 0 && no_addrs;
-    let mut block_filters = SpillBuf::new(&tmp, bounds.cap(avail / 40));
-    let mut blk_hashes: Vec<u64> = Vec::new();
-    let mut blk_last_key: Option<FlowKey> = None;
-    let mut end_block = |blk: &mut Vec<u8>, flows: Range<u32>, start: usize, pos: usize, tw: &mut BufWriter<File>, toff: &mut u64, hashes: &mut Vec<u64>, last_key: &mut Option<FlowKey>| -> Result<()> {
-        if want_filters {
-            let mut enc = Vec::new();
-            AddrFilter::build(std::mem::take(hashes), st.block_filter_bits).encode(&mut enc);
-            block_filters.extend(&enc)?;
-            *last_key = None;
-        }
+    let mut end_block = |blk: &mut Vec<u8>, flows: Range<u32>, start: usize, pos: usize, tw: &mut BufWriter<File>, toff: &mut u64| -> Result<()> {
         let c = zstd::bulk::compress(blk, 1)?;
         tw.write_all(&c)?;
         spilled.push(SpilledBlock { first_pos: start, npkts: pos - start, flows, off: *toff, clen: c.len(), raw: blk.len() });
@@ -1129,9 +1081,7 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
             } else {
                 fid = rank as u32;
                 cur_flow = decode_flow(fv);
-                if has_index {
-                    index.push(&cur_flow)?;
-                }
+                index.push(&cur_flow)?;
             }
             cur_first = first_i;
         }
@@ -1139,15 +1089,8 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
         let next_flow = (cur_flow.bytes + cur_flow.pkts * RECORD_HEADER_LEN as u64) as usize;
         let cut = (boundary && pos > start && acc + next_flow > st.block_size) || acc >= st.block_size;
         if cut {
-            end_block(&mut blk, blk_flows.take().unwrap(), start, pos, &mut tw, &mut toff, &mut blk_hashes, &mut blk_last_key)?;
+            end_block(&mut blk, blk_flows.take().unwrap(), start, pos, &mut tw, &mut toff)?;
             (start, acc) = (pos, 0);
-        }
-        if want_filters
-            && let Some(k) = cur_flow.key
-            && blk_last_key != Some(k)
-        {
-            blk_hashes.extend(addrfilter::flow_keys(&k).iter().map(|a| addrfilter::key_hash(a)));
-            blk_last_key = Some(k);
         }
         blk_flows = Some(blk_flows.map_or(pos_flow..pos_flow + 1, |r| r.start..pos_flow + 1));
         blk.extend_from_slice(&fid.to_le_bytes());
@@ -1158,7 +1101,7 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
         pos += 1;
     }
     if pos > start {
-        end_block(&mut blk, blk_flows.take().unwrap(), start, pos, &mut tw, &mut toff, &mut blk_hashes, &mut blk_last_key)?;
+        end_block(&mut blk, blk_flows.take().unwrap(), start, pos, &mut tw, &mut toff)?;
     }
     drop((it5, it3, blk));
     tw.flush()?;
@@ -1183,10 +1126,9 @@ pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn 
         threads,
         s6,
         s7,
-        index: has_index.then_some(index),
+        index,
         tfile,
         spilled,
-        block_filters,
     };
     let r = finish_archive(p, w, &trace);
     let _ = std::fs::remove_file(&tpath);
@@ -1215,10 +1157,9 @@ struct Prepared<'t, 'o> {
     threads: usize,
     s6: Sorter<'t>,
     s7: Sorter<'t>,
-    index: Option<IndexWriter<'t>>,
+    index: IndexWriter<'t>,
     tfile: File,
     spilled: Vec<SpilledBlock>,
-    block_filters: SpillBuf<'t>,
 }
 
 /// Exact dedup across all blocks (`dedup::plan`'s result) with every
@@ -1399,14 +1340,15 @@ fn exact_dedup<'t>(
 }
 
 fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Report> {
-    let Prepared { tmp, opts, bounds, st, format: f, header, n, nflows, trailer, t_min, t_max, ts_split, avg_pkt, avail, threads, s6, s7, index, tfile, spilled, block_filters } = p;
+    let Prepared { tmp, opts, bounds, st, format: f, header, n, nflows, trailer, t_min, t_max, ts_split, avg_pkt, avail, threads, s6, s7, index, tfile, spilled } = p;
     let (lt, unit) = (f.linktype, f.ts_unit());
-    let no_addrs = st.index == crate::archive::FlowIndex::Ports;
 
-    // The capture's address filter (about 40 bytes per address to build).
-    let mut g_filter = Vec::new();
-    let (mut addr_filter, mut filter_need) = (false, None);
-    if st.filter_bits > 0 {
+    // The capture's address filter, built with the widest fingerprints
+    // (about 40 bytes per address to build) and narrowed to fit the archive
+    // once it is written.
+    let mut full_filter = None;
+    let mut filter_need = None;
+    {
         let mut it7 = s7.finish(bounds.cap(avail / 4))?;
         let max_keys = bounds.fit(avail - avail / 4) / 40;
         let (mut keys, mut count, mut last) = (Vec::new(), 0usize, None);
@@ -1422,15 +1364,12 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         }
         drop(it7);
         if count <= max_keys {
-            AddrFilter::build(keys, st.filter_bits).encode(&mut g_filter);
-            addr_filter = true;
+            full_filter = Some(AddrFilter::build(keys, addrfilter::MAX_BITS));
         } else {
             // Too many addresses to build the filter within the bound: the
             // archive goes without (the format allows it), the bound holds.
             filter_need = Some(limit_for(count * 40 + avail / 4));
         }
-    } else {
-        drop(s7);
     }
     trace.phase("bounded: address filter");
 
@@ -1448,7 +1387,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
     }
 
     // Exact dedup over all blocks.
-    let dedup_on = st.dedup && st.columns && spilled.len() > 1;
+    let dedup_on = spilled.len() > 1;
     let mut dd = if dedup_on {
         let payload = |b: usize| -> Result<Vec<u8>> {
             let raw = read_spilled(&tfile, &spilled[b])?;
@@ -1464,18 +1403,9 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
     // Head and the global streams first, each compressed in one call as
     // `compress` does (streaming coders do not give the same bytes).
     let mut out = Out { w, n: 0 };
-    let flags = archive_flags(&st, opts, ts_split, dedup_on);
-    let mut head = Vec::with_capacity(HEAD_LEN);
-    head.extend_from_slice(MAGIC);
-    head.push(VERSION);
-    head.extend_from_slice(&flags.to_le_bytes());
-    head.extend_from_slice(&st.delta.0.to_le_bytes());
-    head.extend_from_slice(&header);
-    out.put(&head)?;
-    let (idx_r, idx_len) = match index {
-        Some(ix) => ix.finish()?,
-        None => (Box::new(std::io::empty()) as Box<dyn Read>, 0),
-    };
+    let flags = archive_flags(opts, ts_split, dedup_on);
+    out.put(&encode_head(flags, &header))?;
+    let (idx_r, idx_len) = index.finish()?;
     let (chunks_r, chunks_len): (Box<dyn Read>, u64) = match dd.as_mut() {
         Some(d) => {
             let g = std::mem::replace(&mut d.g_chunks, SpillBuf::new(tmp, 0));
@@ -1485,25 +1415,18 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         None => (Box::new(std::io::empty()), 0),
     };
     let fid_len = g_fid.len();
-    let bf_len = block_filters.len();
-    let globals: Vec<(&str, Box<dyn Read>, u64)> = vec![
-        ("flow-id column", Box::new(g_fid.reader()?), fid_len),
-        ("", Box::new(std::io::empty()), 0),
-        ("", Box::new(std::io::empty()), 0),
-        ("", Box::new(std::io::empty()), 0),
-        ("flow index", idx_r, idx_len),
-        ("dedup chunk lengths", chunks_r, chunks_len),
-        ("block address filters", Box::new(block_filters.reader()?), bf_len),
-    ];
+    let globals: [(&str, Box<dyn Read>, u64); NGLOBAL] =
+        [("flow-id column", Box::new(g_fid.reader()?), fid_len), ("flow index", idx_r, idx_len), ("dedup chunk lengths", chunks_r, chunks_len)];
+    let hc = opts.header;
     let mut grefs = Vec::with_capacity(globals.len());
     let mut streamed = Vec::new();
     for (name, mut r, len) in globals {
         let len = len as usize;
-        let need = 2 * len + compress_memory(opts.codec, opts.level, len);
+        let need = 2 * len + compress_memory(hc.codec, hc.level, len);
         if need <= bounds.fit(avail) {
             let mut raw = Vec::with_capacity(len);
             r.read_to_end(&mut raw)?;
-            let c = if raw.is_empty() { Vec::new() } else { compress_stream(opts.codec, &raw, opts.level) };
+            let c = if raw.is_empty() { Vec::new() } else { compress_stream(hc.codec, &raw, hc.level) };
             let mut sr = out.put(&c)?;
             sr.raw = raw.len() as u64;
             grefs.push(sr);
@@ -1512,7 +1435,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
             // with the coder capped to the bound. Decodes the same; the bytes
             // differ from the unbounded archive's.
             let off = out.n;
-            let clen = compress_reader(opts.codec, opts.level, &mut r, len as u64, &mut *out.w, avail / 2)?;
+            let clen = compress_reader(hc.codec, hc.level, &mut r, len as u64, &mut *out.w, avail / 2)?;
             out.n += clen;
             grefs.push(StreamRef { off, clen, raw: len as u64 });
             streamed.push((name, limit_for(need)));
@@ -1521,11 +1444,11 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
     trace.phase("bounded: global streams");
 
     // Blocks, in order, stripped by the exact dedup.
-    let cfg = BlockCfg { st, format: f, unit, ts_split, sorted: true, no_addrs, codec: opts.codec, level: opts.level, header_nice_len: opts.header_nice_len };
-    let job = job_mem(opts.codec, opts.level, st.block_size, avg_pkt);
-    // Alive next to the coders: the dedup removal list (read with avail/8)
-    // and the store's spill buffers.
-    let held = if dedup_on { avail / 8 + avail / 20 + avail / 20 } else { 0 };
+    let cfg = BlockCfg { format: f, unit, ts_split, header: opts.header, payload: opts.payload, header_nice_len: opts.header_nice_len };
+    let job = job_mem(opts, st.block_size, avg_pkt);
+    // Alive next to the coders: the dedup removal list (read with avail/8),
+    // the store's spill buffers and the address filter.
+    let held = if dedup_on { avail / 8 + avail / 20 + avail / 20 } else { 0 } + full_filter.as_ref().map_or(0, AddrFilter::len_bytes);
     let jobs = (avail.saturating_sub(MIN_SORT + held) / job).clamp(1, threads);
     let outer = jobs.min(spilled.len()).max(1);
     let inner = (jobs / outer).max(1);
@@ -1551,7 +1474,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         let built = par_map_chunked(&(0..group.len()).collect::<Vec<_>>(), outer, 1, |&g| -> Result<_> {
             let raw = read_spilled(&tfile, &spilled[group[g]])?;
             let pkts = spilled_pkts(f, &raw);
-            let (streams, _) = build_block(&cfg, &pkts);
+            let streams = build_block(&cfg, &pkts);
             drop(pkts);
             drop(raw);
             let list = &lists[g];
@@ -1579,7 +1502,8 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         let (mut first, mut acc, mut buf) = (0usize, 0usize, Vec::new());
         let mut pending: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
         let flush = |pending: &mut Vec<(Range<usize>, Vec<u8>)>, out: &mut Out, table: &mut Vec<(Range<usize>, StreamRef)>| -> Result<()> {
-            let packed = par_map_chunked(pending, jobs, 1, |(_, b)| compress_stream(opts.codec, b, opts.level));
+            let pc = opts.payload;
+            let packed = par_map_chunked(pending, jobs, 1, |(_, b)| compress_stream(pc.codec, b, pc.level));
             for ((r, b), c) in pending.drain(..).zip(packed) {
                 let mut s = out.put(&c)?;
                 s.raw = b.len() as u64;
@@ -1607,6 +1531,8 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
     }
     trace.phase("bounded: store");
 
+    let g_filter = full_filter.map_or_else(Vec::new, |full| addrfilter::fit_capture_filter(&full, out.n));
+    let addr_filter = !g_filter.is_empty();
     let dir_blocks = spilled.iter().zip(block_refs).map(|(b, refs)| DirBlock { first_pos: b.first_pos, npkts: b.npkts, flows: b.flows.clone(), refs });
     let mut dir = encode_directory(
         &DirSummary { t_min: if n == 0 { 0 } else { t_min }, t_max, filter: &g_filter, npackets: n as usize, nflows, trailer: &trailer },
@@ -1642,9 +1568,6 @@ pub enum Part<'a> {
 struct VecCtx(Vec<(u32, Option<FlowKey>, u64)>);
 
 impl BlockCtx for VecCtx {
-    fn idx(&self, _j: usize) -> Result<u32> {
-        bail!("internal error: global metadata in a bounded read")
-    }
     fn flow(&self, j: usize) -> Result<(u32, Option<FlowKey>, u64)> {
         self.0.get(j).copied().context("corrupt block")
     }
@@ -1680,9 +1603,9 @@ struct StoreIndex {
 
 impl StoreIndex {
     fn open(ar: &Archive) -> Result<StoreIndex> {
-        let mut r = buffered(ar.stream_reader(&ar.globals[5])?);
+        let mut r = buffered(ar.stream_reader(&ar.globals[G_CHUNKS], Side::Header)?);
         let mut all = Vec::new();
-        let mut remaining = ar.globals[5].raw;
+        let mut remaining = ar.globals[G_CHUNKS].raw;
         while remaining > 0 {
             let v = read_uvarint(&mut r)?;
             let mut t = Vec::new();
@@ -1699,14 +1622,14 @@ impl StoreIndex {
     }
 
     fn load(&self, ar: &Archive, b: &BlockRef) -> Result<LocalStore> {
-        let refs = decode_refs(&ar.stream(b.streams.last().unwrap())?, self.nchunks)?;
+        let refs = decode_refs(&ar.stream(b.streams.last().unwrap(), Side::Header)?, self.nchunks)?;
         let mut need: Vec<usize> = refs.iter().map(|r| ar.store.partition_point(|(c, _)| c.end <= r.id as usize)).collect();
         need.sort_unstable();
         need.dedup();
         let mut blocks = Vec::with_capacity(need.len());
         for k in need {
             let (chunks, sr) = ar.store.get(k).context("corrupt dedup reference")?;
-            let data = ar.stream(sr)?;
+            let data = ar.stream(sr, Side::Payload)?;
             let mut offs = Vec::with_capacity(chunks.len());
             let mut o = 0;
             for &l in &self.lens[k] {
@@ -1728,24 +1651,8 @@ fn decode_needs(ar: &Archive) -> (usize, usize) {
     let max_raw = ar.blocks.iter().map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>()).max().unwrap_or(0);
     let max_pkts = ar.blocks.iter().map(|b| b.npkts).max().unwrap_or(0);
     let per_job = 4 * max_raw + max_pkts * 128 + 2 * STORE_BLOCK;
-    let window_cap = match ar.codec() {
-        Codec::Xz => 64 << 20,
-        Codec::Brotli => 16 << 20,
-        Codec::Zstd => 8 << 20,
-        Codec::Deflate => 64 << 10,
-    };
     let big = ar.globals.iter().map(|g| g.raw as usize).max().unwrap_or(0);
-    (per_job, big.max(4096).next_power_of_two().min(window_cap) + (1 << 20))
-}
-
-/// Whether `bounds` can decompress archives of this layout.
-fn check_layout(ar: &Archive) -> Result<()> {
-    ensure!(
-        ar.has(F_SORTED) && ar.has(F_HAS_FIDS) && (!ar.has(F_SERVICE_ORDER) || ar.has(F_HAS_INDEX)) && (!ar.has(F_COLUMNS) || ar.has(F_LOCAL_META)),
-        "decompressing within a memory bound needs an archive sorted by flow or service, with per-block metadata (the default); \
-         this one was written with --order arrival or --global-meta"
-    );
-    Ok(())
+    (per_job, big.max(4096).next_power_of_two().min(window_cap(ar.codec(Side::Header))) + (1 << 20))
 }
 
 /// Decompress the archive at `path` within `bounds`, passing the pcap (all
@@ -1760,11 +1667,9 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
         sink(Part::Header(&ar.header))?;
         return Ok(stats);
     }
-    check_layout(&ar)?;
-    ensure!(filter.is_none() || ar.has(F_HAS_INDEX), "archive was written without a flow index");
     let tmp = TempDir::new_in(&bounds.tmp_parent)?;
     let threads = threads.max(1);
-    let (n, unit, addrs) = (ar.npackets, ar.format.ts_unit(), !ar.has(F_NO_INDEX_ADDRS));
+    let (n, unit) = (ar.npackets, ar.format.ts_unit());
     let (per_job, stream_dec) = decode_needs(&ar);
     ensure!(
         avail >= per_job + MIN_DECODE_SORT + stream_dec,
@@ -1780,16 +1685,14 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
     // their storage order, and each flow id's position in it (its rank).
     let services = ar.has(F_SERVICE_ORDER);
     let mut ranks = None;
-    let mut flows = if !ar.has(F_HAS_INDEX) {
-        None
-    } else if services {
-        stats.compressed_read += ar.globals[4].clen;
+    stats.compressed_read += ar.globals[G_INDEX].clen;
+    let mut flows = if services {
         let mut ix = IndexReader::open(&ar, &tmp, bounds.cap(rest / 20))?;
         let mut sf = Sorter::new(&tmp, "services", SVC_LEN + 4, bounds.cap(rest / 2));
         let mut key = [0u8; SVC_LEN + 4];
         for fid in 0..ar.nflows as u32 {
             let fe = ix.next()?;
-            key[..SVC_LEN].copy_from_slice(&service_key(&fe.key, addrs));
+            key[..SVC_LEN].copy_from_slice(&service_key(&fe.key));
             key[SVC_LEN..].copy_from_slice(&fid.to_be_bytes());
             sf.push(&key, &encode_flow(&fe))?;
         }
@@ -1806,17 +1709,16 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
         }
         drop(it);
         ranks = Some(sr.finish(bounds.cap(rest / 10))?);
-        Some(StorageFlows::Ranked(buffered(ranked.reader()?)))
+        StorageFlows::Ranked(buffered(ranked.reader()?))
     } else {
-        stats.compressed_read += ar.globals[4].clen;
-        Some(StorageFlows::Index(IndexReader::open(&ar, &tmp, bounds.cap(rest / 20))?, 0))
+        StorageFlows::Index(IndexReader::open(&ar, &tmp, bounds.cap(rest / 20))?, 0)
     };
 
     // Original index of every storage position: sort (flow id, index), and
     // in service order re-sort that by (rank, index).
     let mut order_sort = Sorter::new(&tmp, "order", 12, bounds.cap(rest / 2));
     {
-        let mut r = buffered(ar.stream_reader(&ar.globals[0])?);
+        let mut r = buffered(ar.stream_reader(&ar.globals[G_FIDS], Side::Header)?);
         let mut mtf = FlowIdCoder::default();
         for i in 0..n as u64 {
             let fid = mtf.decode(read_uvarint(&mut r)?)?;
@@ -1827,7 +1729,7 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
             order_sort.push(&k, &[])?;
         }
     }
-    stats.compressed_read += ar.globals[0].clen;
+    stats.compressed_read += ar.globals[G_FIDS].clen;
     let mut order = order_sort.finish(bounds.cap(rest / 5))?;
     if let Some(mut ranks) = ranks {
         let mut by_rank = Sorter::new(&tmp, "order", 12, bounds.cap(rest / 2));
@@ -1846,13 +1748,6 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
         order = by_rank.finish(bounds.cap(rest / 5))?;
     }
     let store = if ar.has(F_DEDUP) { Some(StoreIndex::open(&ar)?) } else { None };
-    let block_filters = match filter {
-        Some(_) if ar.globals[6].raw > 0 => {
-            stats.compressed_read += ar.globals[6].clen;
-            Some(ar.block_filters()?)
-        }
-        _ => None,
-    };
     let directional = filter.is_some_and(Expr::directional);
     let mut out = Sorter::new(&tmp, "out", 8, bounds.cap(rest * 2 / 5));
 
@@ -1877,38 +1772,29 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
             wanted: bool,
         }
         let mut preps = Vec::with_capacity(group.len());
-        for &(bi, b) in group {
+        for &(_, b) in group {
             let mut p = Prep { ctx: VecCtx(Vec::with_capacity(b.npkts)), idx: Vec::with_capacity(b.npkts), sel: Vec::with_capacity(b.npkts), wanted: false };
             for _ in 0..b.npkts {
                 let (k, _) = order.next_record()?.context("corrupt flow ids")?;
                 // The flow id in flow order, the service rank in service order.
                 let pos = u32::from_be_bytes(k[..4].try_into().unwrap());
                 p.idx.push(be64(&k[4..]));
-                if let Some(src) = &mut flows {
-                    while cur_pos < pos as i64 {
-                        let (fid, fe) = src.next()?;
-                        let info = FlowInfo { addrs_known: addrs, ..fe.info(unit) };
-                        let m = filter.map_or(Match::All, |e| e.matches_flow(&info));
-                        cur = Some((fid, fe, m, info));
-                        cur_pos += 1;
-                    }
-                    let (fid, fe, m, info) = cur.as_ref().unwrap();
-                    p.ctx.0.push((*fid, fe.key, fe.first_ts));
-                    p.sel.push(match m {
-                        Match::None => None,
-                        Match::All => Some(None),
-                        Match::Some => Some(Some(*info)),
-                    });
-                } else {
-                    p.ctx.0.push((pos, None, 0));
-                    p.sel.push(Some(None));
+                while cur_pos < pos as i64 {
+                    let (fid, fe) = flows.next()?;
+                    let info = fe.info(unit);
+                    let m = filter.map_or(Match::All, |e| e.matches_flow(&info));
+                    cur = Some((fid, fe, m, info));
+                    cur_pos += 1;
                 }
+                let (fid, fe, m, info) = cur.as_ref().unwrap();
+                p.ctx.0.push((*fid, fe.key, fe.first_ts));
+                p.sel.push(match m {
+                    Match::None => None,
+                    Match::All => Some(None),
+                    Match::Some => Some(Some(*info)),
+                });
             }
-            let by_filter = match (filter, &block_filters) {
-                (Some(e), Some(bl)) => e.matches_summary(&|ip| bl[bi].may_contain_ip(ip), None) != Match::None,
-                _ => true,
-            };
-            p.wanted = by_filter && p.sel.iter().any(Option::is_some);
+            p.wanted = p.sel.iter().any(Option::is_some);
             preps.push(p);
         }
         let jobs_list: Vec<usize> = (0..group.len()).filter(|&g| preps[g].wanted).collect();
@@ -1918,7 +1804,7 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
                 Some(s) => Some(s.load(&ar, b)?),
                 None => None,
             };
-            ar.decode_block(b, &preps[g].ctx, None, local.as_ref().map(|s| s as &dyn ChunkLookup))
+            ar.decode_block(b, &preps[g].ctx, local.as_ref().map(|s| s as &dyn ChunkLookup))
         });
         for (&g, d) in jobs_list.iter().zip(decoded) {
             let d = d?;
@@ -1932,16 +1818,9 @@ pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, thre
                 let rec = &d.recs[d.at[j]..end];
                 if let (Some(f), Some(e)) = (check, filter) {
                     let pk = ar.format.read_record_ref(rec).context("corrupt record")?.0;
-                    let dis = (f.key.is_some() && (!addrs || directional)).then(|| dissect(ar.format.linktype, pk.data));
-                    let own;
-                    let f = match &dis {
-                        Some(dd) if !addrs => {
-                            own = FlowInfo { key: dd.key, addrs_known: true, ..*f };
-                            &own
-                        }
-                        _ => f,
-                    };
-                    if !e.matches_packet(f, dis.map_or(0, |dd| dd.dir), ts_of(pk, unit).saturating_mul(1_000_000_000 / unit)) {
+                    // `src`/`dst` need the packet's direction.
+                    let dir = if f.key.is_some() && directional { dissect(ar.format.linktype, pk.data).dir } else { 0 };
+                    if !e.matches_packet(f, dir, ts_of(pk, unit).saturating_mul(1_000_000_000 / unit)) {
                         continue;
                     }
                 }
@@ -2000,7 +1879,6 @@ pub fn merge_files(inputs: &[PathBuf], append: bool, opts: &Options, bounds: &Bo
     let mut dec_need = avail / 2;
     for p in inputs {
         let ar = Archive::open_file(p)?;
-        check_layout(&ar)?;
         let (per_job, stream_dec) = decode_needs(&ar);
         dec_need = dec_need.max(per_job + stream_dec + 2 * MIN_DECODE_SORT);
         tls |= ar.has(F_TLS_STRIPPED);
@@ -2079,9 +1957,9 @@ mod tests {
         flows[3].min_ts -= 5;
         flows[7].max_ts += 9;
         let tmp = TempDir::new_in(&std::env::temp_dir()).unwrap();
-        for (addrs, roles, mem) in [(true, true, 1 << 20), (false, false, 0), (true, false, 64)] {
-            let want = encode_index(&flows, addrs, roles);
-            let mut w = IndexWriter::new(&tmp, mem, addrs, roles);
+        for mem in [1 << 20, 0, 64] {
+            let want = encode_index(&flows);
+            let mut w = IndexWriter::new(&tmp, mem);
             for fe in &flows {
                 w.push(fe).unwrap();
             }

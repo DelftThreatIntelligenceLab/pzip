@@ -1,6 +1,6 @@
 //! Round-trip every capture in `testdata/` (small files committed to the repo).
 
-use libpzip::archive::{Archive, Options, compress, filter_reference};
+use libpzip::archive::{Archive, Coder, Options, compress, filter_reference};
 use libpzip::filter::Expr;
 use libpzip::pcap::PcapFile;
 
@@ -15,7 +15,7 @@ fn testdata_samples_roundtrip_and_filter() {
         }
         let raw = std::fs::read(&path).unwrap();
         let pcap = PcapFile::parse(&raw).unwrap();
-        let c = compress(&pcap, &Options { level: 6, threads: 2, ..Default::default() }).unwrap();
+        let c = compress(&pcap, &Options { threads: 2, ..Default::default() }.with_coder(Coder::zstd(6))).unwrap();
         assert!(c.len() < raw.len(), "{}: no compression", path.display());
         let ar = Archive::open(&c).unwrap();
         assert_eq!(ar.decompress(None, 2).unwrap().0, raw, "{}", path.display());

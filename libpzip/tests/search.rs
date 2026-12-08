@@ -1,4 +1,4 @@
-use libpzip::archive::{Archive, Options, compress, filter_reference, merge};
+use libpzip::archive::{Archive, Coder, Options, compress, filter_reference, merge};
 use libpzip::dissect::dissect;
 use libpzip::filter::Expr;
 use libpzip::pcap::{PcapFile, concat, merge_by_time};
@@ -19,7 +19,7 @@ fn archive_tree() -> (PathBuf, Vec<PcapFile>) {
             pk.ts_sec += i * 3600;
         }
         let path = if i < 2 { dir.join(format!("cap{i}.pz")) } else { dir.join("sub").join(format!("cap{i}.pz")) };
-        std::fs::write(&path, compress(&p, &Options { level: 3, ..Default::default() }).unwrap()).unwrap();
+        std::fs::write(&path, compress(&p, &Options::default().with_coder(Coder::zstd(3))).unwrap()).unwrap();
         pcaps.push(p);
     }
     std::fs::write(dir.join("sub").join("broken.pz"), b"not an archive").unwrap();
@@ -109,7 +109,7 @@ fn merge_archives_in_time_order_or_appended() {
     let inputs = [Archive::open(&za).unwrap(), Archive::open(&zb).unwrap()];
     let (ab, bb) = (a.to_bytes(), b.to_bytes());
     for (append, want) in [(false, merge_by_time(&[&ab, &bb]).unwrap()), (true, concat(&[&ab, &bb]).unwrap())] {
-        let (out, n) = merge(&inputs, append, &Options { threads: 2, ..Options::telescope() }).unwrap();
+        let (out, n) = merge(&inputs, append, &Options { threads: 2, ..Options::high_throughput() }).unwrap();
         assert_eq!(n, a.packets.len() + b.packets.len());
         let ar = Archive::open(&out).unwrap();
         assert!(ar.decompress(None, 2).unwrap().0 == want, "append {append}");
