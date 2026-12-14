@@ -128,7 +128,12 @@ fn version_flag() {
 fn bench_compares_tools() {
     // pzip is always available; external tools may not be.
     let out = Command::new(env!("CARGO_BIN_EXE_pzip"))
-        .args(["bench", "--runs=1", "--tools=pzip:ht,pzip:archive"])
+        .args([
+            "bench",
+            "--runs=1",
+            "--format=tsv",
+            "--tools=pzip:ht,pzip:archive",
+        ])
         .arg(testdata("synth-dns.pcap"))
         .output()
         .unwrap();
@@ -137,7 +142,30 @@ fn bench_compares_tools() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let table = String::from_utf8(out.stdout).unwrap();
-    assert!(table.contains("| pzip ht |"), "{table}");
-    assert!(table.contains("| pzip archive |"), "{table}");
+    let tsv = String::from_utf8(out.stdout).unwrap();
+    let rows: Vec<Vec<&str>> = tsv.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 3, "{tsv}");
+    assert_eq!(rows[0][1], "tool", "{tsv}");
+    assert_eq!(rows[1][1], "pzip ht", "{tsv}");
+    assert_eq!(rows[2][1], "pzip archive", "{tsv}");
+    assert!(rows.iter().all(|r| r.len() == 7), "{tsv}");
+}
+
+#[test]
+fn bench_json_output() {
+    let out = Command::new(env!("CARGO_BIN_EXE_pzip"))
+        .args(["bench", "--runs=1", "--format=json", "--tools=pzip:ht"])
+        .arg(testdata("synth-dns.pcap"))
+        .arg(testdata("synth-tls.pcap"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reports: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let reports = reports.as_array().expect("an array of reports");
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["results"][0]["tool"], "pzip ht");
 }

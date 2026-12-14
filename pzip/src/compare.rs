@@ -10,7 +10,7 @@ use crate::bench::{Reports, median, now_unix};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -191,6 +191,7 @@ pub struct CompareArgs {
     pub tools: Vec<Tool>,
     pub runs: usize,
     pub threads: usize,
+    pub format: Format,
     pub out_dir: Option<PathBuf>,
 }
 
@@ -267,24 +268,134 @@ fn speeds(mb: f64, times: &[f64]) -> (f64, f64) {
     (median(&mut s), best)
 }
 
+/// How `pzip bench` prints its results.
+#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
+pub enum Format {
+    /// Aligned table, a row as each tool finishes.
+    Table,
+    /// Tab-separated, with a header line, a row as each tool finishes.
+    Tsv,
+    /// One JSON array of per-capture reports, at the end.
+    Json,
+}
+
+/// Header of the tab-separated output; speeds are medians in MB/s.
+const TSV_HEADER: &str =
+    "file\ttool\tinput_bytes\toutput_bytes\tratio\tcompress_mbps\tdecompress_mbps\n";
+
+fn tsv_row(input: &str, input_bytes: u64, r: &ToolResult) -> String {
+    format!(
+        "{input}\t{}\t{input_bytes}\t{}\t{:.3}\t{:.2}\t{:.2}\n",
+        r.tool, r.size, r.ratio, r.compress_mbps_median, r.decompress_mbps_median
+    )
+}
+
+/// "163.5 kB", "4.38 GB" (decimal units, like the MB/s columns).
+fn human_size(b: u64) -> String {
+    let b = b as f64;
+    match b {
+        b if b >= 1e9 => format!("{:.2} GB", b / 1e9),
+        b if b >= 1e6 => format!("{:.1} MB", b / 1e6),
+        b if b >= 1e3 => format!("{:.1} kB", b / 1e3),
+        b => format!("{b} B"),
+    }
+}
+
+/// Streams results to stdout in the chosen format. Rust's stdout is
+/// line-buffered, so every finished line shows up right away.
+struct Printer {
+    format: Format,
+    /// Width of the tool column in the table.
+    tool_width: usize,
+}
+
+impl Printer {
+    fn start(&self) {
+        if self.format == Format::Tsv {
+            print!("{TSV_HEADER}");
+        }
+    }
+
+    fn file(&self, input: &Path, input_bytes: u64, a: &CompareArgs, first: bool) {
+        if self.format != Format::Table {
+            return;
+        }
+        if !first {
+            println!();
+        }
+        let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        println!(
+            "{} ({}, {}, {})",
+            input.display(),
+            human_size(input_bytes),
+            plural(a.runs, "run"),
+            plural(a.threads, "thread"),
+        );
+        println!(
+            "  {:<w$}  {:>10}  {:>7}  {:>12}  {:>12}",
+            "tool",
+            "size",
+            "ratio",
+            "compress",
+            "decompress",
+            w = self.tool_width
+        );
+    }
+
+    /// Before a tool runs: its name, so a slow run shows what it is waiting on.
+    fn tool(&self, tool: &Tool) {
+        if self.format == Format::Table {
+            print!("  {:<w$}", tool.label(), w = self.tool_width);
+            let _ = std::io::stdout().flush();
+        }
+    }
+
+    fn result(&self, input: &Path, input_bytes: u64, r: &ToolResult) {
+        match self.format {
+            Format::Table => println!(
+                "  {:>10}  {:>6.2}x  {:>7.1} MB/s  {:>7.1} MB/s",
+                human_size(r.size),
+                r.ratio,
+                r.compress_mbps_median,
+                r.decompress_mbps_median
+            ),
+            Format::Tsv => print!("{}", tsv_row(&input.display().to_string(), input_bytes, r)),
+            Format::Json => {}
+        }
+    }
+
+    fn finish(&self, reports: &[Report], skipped: &[String]) -> Result<()> {
+        match self.format {
+            Format::Json => println!("{}", serde_json::to_string_pretty(reports)?),
+            Format::Table if !skipped.is_empty() => {
+                println!("\nnot installed, skipped: {}", skipped.join(", "))
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 fn compare_one(
     input: &Path,
     tools: &[(Tool, String)],
     skipped: &[String],
     a: &CompareArgs,
     scratch: &Path,
+    printer: &Printer,
+    first: bool,
 ) -> Result<Report> {
     let input_bytes = std::fs::metadata(input)
         .with_context(|| format!("reading {}", input.display()))?
         .len();
     let mb = input_bytes as f64 / 1e6;
-    eprintln!("== {} ({mb:.1} MB)", input.display());
+    printer.file(input, input_bytes, a, first);
 
     let packed = scratch.join("packed");
     let unpacked = scratch.join("unpacked");
     let mut results = Vec::new();
     for (tool, version) in tools {
-        eprint!("   {:<16}", tool.label());
+        printer.tool(tool);
         let mut ctimes = Vec::new();
         let mut dtimes = Vec::new();
         for _ in 0..a.runs.max(1) {
@@ -307,8 +418,7 @@ fn compare_one(
         );
         let (cm, cb) = speeds(mb, &ctimes);
         let (dm, db) = speeds(mb, &dtimes);
-        eprintln!("{size:>14} B  {cm:>8.2} MB/s  {dm:>8.2} MB/s");
-        results.push(ToolResult {
+        let r = ToolResult {
             tool: tool.label(),
             version: version.clone(),
             size,
@@ -318,7 +428,9 @@ fn compare_one(
             compress_mbps_best: cb,
             decompress_mbps_median: dm,
             decompress_mbps_best: db,
-        });
+        };
+        printer.result(input, input_bytes, &r);
+        results.push(r);
     }
     let _ = std::fs::remove_file(&packed);
     let _ = std::fs::remove_file(&unpacked);
@@ -337,30 +449,6 @@ fn compare_one(
         results,
         skipped: skipped.to_vec(),
     })
-}
-
-fn markdown(r: &Report) -> String {
-    let mut s = format!(
-        "### {}\n\n{} bytes — {} thread(s) (gzip always uses 1), {} run(s), medians\n\n",
-        r.input, r.input_bytes, r.threads, r.runs
-    );
-    s += "| tool | size (B) | ratio | vs smallest | comp MB/s | decomp MB/s |\n";
-    s += "|---|---:|---:|---:|---:|---:|\n";
-    for t in &r.results {
-        s += &format!(
-            "| {} | {} | {:.2} | {:+.1}% | {:.2} | {:.1} |\n",
-            t.tool,
-            t.size,
-            t.ratio,
-            t.vs_smallest_pct,
-            t.compress_mbps_median,
-            t.decompress_mbps_median
-        );
-    }
-    if !r.skipped.is_empty() {
-        s += &format!("\nNot installed, skipped: {}\n", r.skipped.join(", "));
-    }
-    s
 }
 
 pub fn run(a: &CompareArgs) -> Result<()> {
@@ -382,17 +470,34 @@ pub fn run(a: &CompareArgs) -> Result<()> {
         "none of the requested tools are installed"
     );
 
+    let printer = Printer {
+        format: a.format,
+        tool_width: tools
+            .iter()
+            .map(|(t, _)| t.label().len())
+            .max()
+            .unwrap_or(0)
+            .max(4),
+    };
     let scratch = ScratchDir::new()?;
-    let mut out = Reports::new(a.out_dir.clone());
-    for input in &a.inputs {
-        let report = compare_one(input, &tools, &skipped, a, &scratch.0)?;
-        out.add(
-            input,
-            &serde_json::to_string_pretty(&report)?,
-            &markdown(&report),
-        )?;
+    let mut out = Reports::new(a.out_dir.clone(), "tsv");
+    let mut reports = Vec::new();
+    printer.start();
+    for (i, input) in a.inputs.iter().enumerate() {
+        let report = compare_one(input, &tools, &skipped, a, &scratch.0, &printer, i == 0)?;
+        let mut tsv = if i == 0 {
+            TSV_HEADER.to_string()
+        } else {
+            String::new()
+        };
+        for r in &report.results {
+            tsv += &tsv_row(&report.input, report.input_bytes, r);
+        }
+        out.add(input, &serde_json::to_string_pretty(&report)?, &tsv)?;
+        reports.push(report);
     }
-    out.finish()
+    out.finish()?;
+    printer.finish(&reports, &skipped)
 }
 
 #[cfg(test)]

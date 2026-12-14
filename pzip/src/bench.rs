@@ -385,14 +385,12 @@ fn markdown(r: &Report) -> String {
 }
 
 pub fn run(a: &BenchArgs) -> Result<()> {
-    let mut out = Reports::new(a.out_dir.clone());
+    let mut out = Reports::new(a.out_dir.clone(), "md");
     for input in &a.inputs {
         let report = bench_one(input, a)?;
-        out.add(
-            input,
-            &serde_json::to_string_pretty(&report)?,
-            &markdown(&report),
-        )?;
+        let md = markdown(&report);
+        println!("{md}");
+        out.add(input, &serde_json::to_string_pretty(&report)?, &md)?;
     }
     out.finish()
 }
@@ -403,27 +401,28 @@ pub(crate) fn now_unix() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Prints each input's Markdown table and, with an output directory, writes
-/// its JSON report right away as `<stamp>-<input stem>.json` (so a long run
-/// keeps what it finished) and all tables at the end as `<stamp>-summary.md`.
+/// With an output directory: writes each input's JSON report right away as
+/// `<stamp>-<input stem>.json` (so a long run keeps what it finished), and
+/// all inputs' summaries together at the end as `<stamp>-summary.<ext>`.
 pub(crate) struct Reports {
     dir: Option<PathBuf>,
     stamp: String,
-    markdown: String,
+    ext: &'static str,
+    summary: String,
 }
 
 impl Reports {
-    pub(crate) fn new(dir: Option<PathBuf>) -> Self {
+    pub(crate) fn new(dir: Option<PathBuf>, ext: &'static str) -> Self {
         Reports {
             dir,
             stamp: utc_stamp(now_unix()),
-            markdown: String::new(),
+            ext,
+            summary: String::new(),
         }
     }
 
-    pub(crate) fn add(&mut self, input: &Path, json: &str, md: &str) -> Result<()> {
-        println!("{md}");
-        self.markdown += md;
+    pub(crate) fn add(&mut self, input: &Path, json: &str, summary: &str) -> Result<()> {
+        self.summary += summary;
         if let Some(dir) = &self.dir {
             std::fs::create_dir_all(dir)?;
             let stem = input
@@ -438,8 +437,8 @@ impl Reports {
 
     pub(crate) fn finish(self) -> Result<()> {
         if let Some(dir) = &self.dir {
-            let path = dir.join(format!("{}-summary.md", self.stamp));
-            std::fs::write(&path, &self.markdown)?;
+            let path = dir.join(format!("{}-summary.{}", self.stamp, self.ext));
+            std::fs::write(&path, &self.summary)?;
             eprintln!("wrote {}", path.display());
         }
         Ok(())

@@ -132,6 +132,10 @@ enum Cmd {
               default_value = "gzip:6,gzip:9,xz:6,xz:9,zstd:3,zstd:19,pzip:ht,pzip:default,pzip:archive",
               value_parser = parse_tool_spec)]
         tools: Vec<compare::Tool>,
+        /// Output: table (aligned, for the terminal), tsv (tab-separated with a header line) or
+        /// json (an array of per-capture reports, printed at the end).
+        #[arg(long, value_enum, default_value_t = compare::Format::Table, conflicts_with = "self_")]
+        format: compare::Format,
         /// Timed repetitions per measurement (median and best are reported). Default: 3, or 5 with
         /// --self.
         #[arg(short, long)]
@@ -155,7 +159,8 @@ enum Cmd {
         /// Repeatable.
         #[arg(short, long, requires = "self_")]
         filter: Vec<String>,
-        /// Directory for JSON reports and a Markdown summary.
+        /// Directory for JSON reports and a summary of all inputs (the TSV, or the Markdown tables
+        /// with --self).
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
@@ -890,6 +895,7 @@ fn main() -> Result<()> {
             inputs,
             self_,
             tools,
+            format,
             runs,
             threads,
             codec,
@@ -915,6 +921,7 @@ fn main() -> Result<()> {
                     tools,
                     runs: runs.unwrap_or(3),
                     threads,
+                    format,
                     out_dir: out,
                 })?;
             }

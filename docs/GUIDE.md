@@ -215,8 +215,15 @@ and `zstd`, skipping any that are missing, and pzip itself), file in and file
 out, and checks that each output decompresses to the original. It uses one
 thread per tool unless you pass `-j`; gzip is always single-threaded.
 Process start-up is part of each timing, so speeds are only meaningful on
-captures of several megabytes or more. `-o DIR` also writes JSON reports and
-a Markdown summary.
+captures of several megabytes or more.
+
+By default it prints an aligned table, a row as each tool finishes.
+`--format tsv` prints tab-separated rows instead (file, tool, input and output
+bytes, ratio, and median compression and decompression MB/s), also as each
+tool finishes, and `--format json` prints an array of per-capture reports at
+the end, with tool versions and best as well as median speeds. Notes go to
+stderr. `-o DIR` also writes a JSON report per capture and a TSV of all of
+them.
 
 Research helpers: `cargo run --release -p libpzip --example header_entropy --
 file.pcap` shows which header bytes still carry entropy after the transforms.
