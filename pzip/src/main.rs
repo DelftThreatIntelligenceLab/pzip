@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 #[derive(Parser)]
 #[command(
     name = "pzip",
-    version,
+    version = env!("PZIP_VERSION"),
     about = "Flow-aware pcap compression on top of zstd and xz"
 )]
 struct Cli {

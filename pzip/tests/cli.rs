@@ -104,3 +104,22 @@ fn compress_a_tree_into_a_new_directory_removing_originals() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&out);
 }
+
+#[test]
+fn version_flag() {
+    let out = Command::new(env!("CARGO_BIN_EXE_pzip"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let version = stdout
+        .trim()
+        .strip_prefix("pzip ")
+        .expect("starts with 'pzip '");
+    // X.Y.Z on a tag, dev@<hash>[+dirty] otherwise (see build.rs).
+    assert!(
+        version.starts_with("dev@") || version.split('.').count() == 3,
+        "unexpected version {version:?}"
+    );
+}

@@ -11,6 +11,15 @@ version="${1:?usage: $0 <version> [binary] [outdir]}"
 binary="${2:-target/release/pzip}"
 outdir="${3:-dist}"
 
+# The packaged binary must report the same version as the package. A
+# mismatch means it was built from a dirty tree or a commit other than
+# the tag (see pzip/build.rs).
+reported="$("$binary" --version)"
+if [ "$reported" != "pzip $version" ]; then
+  echo "::error::$binary reports '$reported', expected 'pzip $version'" >&2
+  exit 1
+fi
+
 arch="$(dpkg --print-architecture)"
 pkg="pzip_${version}_${arch}"
 root="$outdir/$pkg"
@@ -41,7 +50,7 @@ mkdir -p "$root/DEBIAN"
   echo "Section: utils"
   echo "Priority: optional"
   echo "Architecture: $arch"
-  echo "Maintainer: Zohar Cochavi <z.cochavi@tudelft.nl>"
+  echo "Maintainer: Zohar Cochavi <z.cochavi@tudelft.nl>, Harm Griffioen <h.j.griffioen@tudelft.nl>"
   echo "Depends: $depends"
   echo "Installed-Size: $(du -sk "$root" | cut -f1)"
   if [ -n "$homepage" ]; then echo "$homepage"; fi
