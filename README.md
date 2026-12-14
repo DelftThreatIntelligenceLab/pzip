@@ -254,7 +254,5 @@ If you want to go further than this overview, the [guide](docs/GUIDE.md) covers
 memory use and the `-M` bound, the techniques and codecs in detail, the filter
 language, searching and merging archives, `--strip-tls` and the benchmark
 harness, while [docs/FORMAT.md](docs/FORMAT.md) specifies the archive format
-down to the byte, with the reasoning behind each choice in §10. We logged every
-experiment, dead end and conclusion that shaped the format in
-[bench/EXPERIMENTS.md](bench/EXPERIMENTS.md), and you can find the evaluations,
-with charts, in [bench/eval/](bench/eval/README.md).
+down to the byte, with the reasoning behind each choice in §10. The benchmark
+results and experiment log behind the format are not part of this repository.

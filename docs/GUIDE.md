@@ -37,8 +37,7 @@ The bound has a floor: one block being compressed and its coder, about
 135 MiB at zstd 15 with 4M blocks; pzip refuses a lower bound up front and
 says what it needs (`--block-size 1M` lowers it). Bounded compression reads
 the capture twice, so the input must be a regular file. It is 2–5× slower than
-unbounded compression of a capture that fits in memory. See
-[bench/EXPERIMENTS.md](../bench/EXPERIMENTS.md).
+unbounded compression of a capture that fits in memory.
 
 ## Techniques and codecs
 
@@ -196,13 +195,11 @@ Caveats:
 
 ## Benchmarks
 
-Head-to-head evaluations against gzip and xz on real captures, with charts, are
-in [bench/eval/](../bench/eval/README.md). On FIRST 2015 forensics captures (4.38
-GB), pzip is 2–3% smaller than `xz -9`, 1.6× faster to compress and 3× faster to
-decompress. On header-heavy tap traffic it is 70% smaller than `xz -9` (73% with
-`--profile archive`).
+We evaluated pzip head-to-head against gzip and xz on real captures. On
+FIRST 2015 forensics captures (4.38 GB), pzip is 2–3% smaller than `xz -9`,
+1.6× faster to compress and 3× faster to decompress. On header-heavy tap
+traffic it is 70% smaller than `xz -9` (73% with `--profile archive`).
 
-All results, dead ends and conclusions are logged in
-[bench/EXPERIMENTS.md](../bench/EXPERIMENTS.md). Research helpers: `cargo run
---release -p libpzip --example header_entropy -- file.pcap` shows which header
-bytes still carry entropy after the transforms.
+The full results and experiment log are not part of this repository.
+Research helpers: `cargo run --release -p libpzip --example header_entropy --
+file.pcap` shows which header bytes still carry entropy after the transforms.

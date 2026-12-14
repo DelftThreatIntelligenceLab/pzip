@@ -7,8 +7,8 @@ Rust source.
 
 Version 7 is the first final version of the format: every technique that
 earlier versions made optional is now always applied, and the head records
-only what still varies between archives (§2). The choices are documented
-in `bench/EXPERIMENTS.md`; the `pre-v7` tag in the repository holds the last
+only what still varies between archives (§2). The choices come from
+our benchmark experiments; the `pre-v7` tag in the repository holds the last
 version with every option, for comparing them.
 
 `tools/pzdump.py` is an independent reader written from this document. It
@@ -796,7 +796,7 @@ This section is informative: it explains *why* the format looks the way it
 does. A general-purpose coder sees a pcap as a byte stream; pzip uses what
 is known about network traffic to rearrange and predict that stream before
 the coder sees it. Each entry gives the observation, how the format uses
-it, and where it is specified. Figures are from `bench/EXPERIMENTS.md`
+it, and where it is specified. Figures are from our benchmark experiments
 ("tap": a honeypot tap capture; "FIRST": the FIRST 2015 forensics corpus).
 
 ### 10.1 Traffic is made of flows
