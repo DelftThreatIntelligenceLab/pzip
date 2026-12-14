@@ -1,0 +1,129 @@
+name: Release
+
+# On a version tag (vX.Y.Z), build .deb packages for amd64 and arm64 and
+# publish a GitHub release with both attached.
+# Use an annotated tag: its subject line becomes the release title and the
+# rest of its message becomes the release description, e.g.
+#   git tag -a v0.2.0 -F notes.txt     # first line = title, rest = body
+#   git push origin v0.2.0
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Package (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          # Oldest supported runners, so the .deb's glibc requirement stays low.
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check tag matches crate version
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          crate_version="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "pzip") | .version')"
+          if [ "$version" != "$crate_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pzip version $crate_version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Build
+        run: cargo build -p pzip --release --locked
+
+      - name: Build .deb
+        id: deb
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          arch="$(dpkg --print-architecture)"
+          pkg="pzip_${VERSION}_${arch}"
+          root="dist/$pkg"
+
+          install -Dm755 target/release/pzip "$root/usr/bin/pzip"
+          install -Dm644 README.md "$root/usr/share/doc/pzip/README.md"
+
+          # Work out shared-library dependencies (libc etc.) from the binary.
+          mkdir -p dist/shlibs/debian
+          printf 'Source: pzip\n\nPackage: pzip\nArchitecture: any\n' > dist/shlibs/debian/control
+          depends="$(cd dist/shlibs && dpkg-shlibdeps -O "$GITHUB_WORKSPACE/$root/usr/bin/pzip" \
+            | sed -n 's/^shlibs:Depends=//p')"
+
+          mkdir -p "$root/DEBIAN"
+          cat > "$root/DEBIAN/control" <<CONTROL
+          Package: pzip
+          Version: $VERSION
+          Section: utils
+          Priority: optional
+          Architecture: $arch
+          Maintainer: Zohar Cochavi <z.cochavi@tudelft.nl>
+          Depends: $depends
+          Installed-Size: $(du -sk "$root" | cut -f1)
+          Homepage: ${{ github.server_url }}/${{ github.repository }}
+          Description: Flow-aware pcap compressor
+           Command-line tool for compressing packet captures into the .pz
+           archive format, with filtered reads.
+          CONTROL
+
+          dpkg-deb --root-owner-group --build "$root" "dist/$pkg.deb"
+          dpkg-deb --info "dist/$pkg.deb"
+          echo "path=dist/$pkg.deb" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: ${{ steps.deb.outputs.path }}
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      # actions/checkout can leave an annotated tag as a lightweight one;
+      # re-fetch it so the tag message is available.
+      - name: Fetch tag object
+        run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$(git cat-file -t "$tag")" = tag ]; then
+            title="$(git tag -l --format='%(contents:subject)' "$tag")"
+            git tag -l --format='%(contents:body)' "$tag" > notes.md
+          else
+            echo "::warning::$tag is a lightweight tag; using the tag name as the release title"
+            title="$tag"
+            : > notes.md
+          fi
+          gh release create "$tag" dist/*.deb --verify-tag --title "${title:-$tag}" --notes-file notes.md
