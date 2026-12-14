@@ -72,7 +72,7 @@ latest commit from a clone of the repository:
 ```sh
 git clone https://github.com/DelftThreatIntelligenceLab/pzip
 cd pzip
-cargo install --locked --path pzip
+cargo install --locked --path pzip-cli
 ```
 
 Either way, cargo builds an optimized `pzip` and puts it in `~/.cargo/bin`

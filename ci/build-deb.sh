@@ -13,7 +13,7 @@ outdir="${3:-dist}"
 
 # The packaged binary must report the same version as the package. A
 # mismatch means it was built from a dirty tree or a commit other than
-# the tag (see pzip/build.rs).
+# the tag (see pzip-cli/build.rs).
 reported="$("$binary" --version)"
 if [ "$reported" != "pzip $version" ]; then
   echo "::error::$binary reports '$reported', expected 'pzip $version'" >&2

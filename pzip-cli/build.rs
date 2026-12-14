@@ -80,9 +80,9 @@ fn watch_git(dir: &Path) {
     }
     let root = dir.join("..");
     for p in [
-        "pzip/src",
-        "pzip/build.rs",
-        "pzip/Cargo.toml",
+        "pzip-cli/src",
+        "pzip-cli/build.rs",
+        "pzip-cli/Cargo.toml",
         "libpzip/src",
         "Cargo.toml",
         "Cargo.lock",
