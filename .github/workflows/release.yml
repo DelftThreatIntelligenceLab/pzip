@@ -1,7 +1,8 @@
 name: Release
 
-# On a version tag (vX.Y.Z), build .deb packages for amd64 and arm64 and
-# publish a GitHub release with both attached.
+# On a version tag (vX.Y.Z), build .deb packages for amd64 and arm64,
+# publish a GitHub release with both attached, then publish libpzip and
+# pzip-cli to crates.io.
 # Use an annotated tag: its subject line becomes the release title and the
 # rest of its message becomes the release description, e.g.
 #   git tag -a v0.2.0 -F notes.txt     # first line = title, rest = body
@@ -82,3 +83,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ci/publish-release.sh "$GITHUB_REF_NAME" dist/*.deb
+
+  crates:
+    name: Publish to crates.io
+    # Last: a crates.io version can never be replaced or deleted.
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    env:
+      # Trusted publishing can only be set up once a crate exists on
+      # crates.io, so the first release uses a CARGO_REGISTRY_TOKEN
+      # repository secret. Once both crates trust this workflow, delete the
+      # secret and the job authenticates through OIDC instead.
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Authenticate with crates.io (trusted publishing)
+        id: auth
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: ci/publish-crates.sh
