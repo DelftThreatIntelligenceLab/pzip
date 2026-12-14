@@ -8,7 +8,7 @@ set -euo pipefail
 tag="${1:?usage: $0 <tag>}"
 version="${tag#v}"
 crate_version="$(cargo metadata --no-deps --format-version 1 --locked \
-  | jq -r '.packages[] | select(.name == "pzip") | .version')"
+  | jq -r '.packages[] | select(.name == "pzip-cli") | .version')"
 
 if [ "$version" != "$crate_version" ]; then
   echo "::error::Tag $tag does not match pzip version $crate_version in Cargo.toml" >&2

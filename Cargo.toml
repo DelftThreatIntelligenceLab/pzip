@@ -5,16 +5,21 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/DelftThreatIntelligenceLab/pzip"
+readme = "README.md"
 
 [workspace.dependencies]
-libpzip = { path = "libpzip" }
+# Keep `version` equal to workspace.package.version: crates.io resolves
+# libpzip by version, the path is only used inside this workspace.
+libpzip = { path = "libpzip", version = "=0.1.0" }
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 libc = "0.2"
 memmap2 = "0.9.5"
 hashbrown = { version = "0.15", default-features = false }
 etherparse = "0.21.0"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"
 xz2 = { version = "0.1.7", features = ["static"] }
 zstd = { version = "0.14.3", features = ["experimental"] }

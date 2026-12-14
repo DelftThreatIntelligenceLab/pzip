@@ -42,7 +42,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
       - name: Build
-        run: cargo build -p pzip --release --locked
+        run: cargo build -p pzip-cli --release --locked
 
       - name: Build .deb
         id: deb

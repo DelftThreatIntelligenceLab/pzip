@@ -1,8 +1,19 @@
 [package]
-name = "pzip"
-description = "Command-line pcap compressor built on libpzip"
+# `pzip` on crates.io is an unrelated project, so the package is published as
+# pzip-cli; the command it installs is still `pzip`.
+name = "pzip-cli"
+description = "pzip: flow-aware pcap compressor with filtered reads, built on libpzip"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["pcap", "compression", "network", "packet-capture", "cli"]
+categories = ["command-line-utilities", "compression", "network-programming"]
+
+[[bin]]
+name = "pzip"
+path = "src/main.rs"
 
 [dependencies]
 libpzip.workspace = true

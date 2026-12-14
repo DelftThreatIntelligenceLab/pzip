@@ -4,8 +4,8 @@
 //! - `dev@<hash>` for any other clean commit,
 //! - `dev@<hash>+dirty` when tracked files have uncommitted changes.
 //!
-//! Outside a git checkout (e.g. a source tarball) it falls back to the
-//! version in Cargo.toml.
+//! Outside a git checkout of this repository (e.g. a source tarball or a
+//! crate from crates.io) it falls back to the version in Cargo.toml.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +29,13 @@ fn main() {
 }
 
 fn git_version(dir: &Path) -> Option<String> {
+    // Only trust a repository whose root is this workspace: a crate unpacked
+    // from crates.io may sit inside some unrelated repository (say, a home
+    // directory kept in git), whose commits say nothing about pzip.
+    let top = git(dir, &["rev-parse", "--show-toplevel"])?;
+    if Path::new(&top).canonicalize().ok()? != dir.join("..").canonicalize().ok()? {
+        return None;
+    }
     let hash = git(dir, &["rev-parse", "--short", "HEAD"]).filter(|h| !h.is_empty())?;
     watch_git(dir);
 

@@ -15,13 +15,23 @@ telescope. Right: the telescope captures alone.
 
 ## Quick Start
 
-If you're on a **Debian** derivative (see [Building From Source](#building-from-source) for other
-OSes), you can install pzip by installing the `.deb` file in the Releases
+If you're on a **Debian** derivative, you can install pzip from the `.deb` file
+in the [Releases](https://github.com/DelftThreatIntelligenceLab/pzip/releases)
 (ARM64 and x86-64):
 
+```sh
+curl -LO https://github.com/DelftThreatIntelligenceLab/pzip/releases/download/v0.1.0/pzip_0.1.0_$(dpkg --print-architecture).deb
+sudo dpkg -i pzip_0.1.0_$(dpkg --print-architecture).deb
 ```
-curl [...]
-dpkg -i [...]
+
+On other OSes, such as macOS and Windows, you can either use the `.deb` inside a
+Docker container (the ARM64 one runs natively on Apple silicon), or install pzip
+from [crates.io](https://crates.io/crates/pzip-cli) with
+[`rustup`](https://rust-lang.org/tools/install/) and a C compiler (see
+[Building From Source](#building-from-source)):
+
+```sh
+cargo install --locked pzip-cli
 ```
 
 Then, use the `pzip` like you would use any other compression tool:
@@ -52,22 +62,26 @@ honeypot-capture.pcap (100.0 MB, 3 runs, 1 thread)
 
 ## Building From Source
 
-If you're running MacOS (we do offer ARM64 releases which you can use in Docker
-images) or Windows, you can build and install the project from scratch.
-Assuming you have cloned the repository and installed
-[`rustup`](https://rust-lang.org/tools/install/):
+Building pzip yourself, whether with `cargo install --locked pzip-cli` or from a
+clone of this repository, needs [`rustup`](https://rust-lang.org/tools/install/)
+and a C compiler, because the build also compiles the bundled xz and zstd
+libraries: on macOS run `xcode-select --install`, and on Windows install the
+Visual Studio C++ build tools that rustup offers during setup. To build the
+latest commit from a clone of the repository:
 
 ```sh
+git clone https://github.com/DelftThreatIntelligenceLab/pzip
+cd pzip
 cargo install --locked --path pzip
 ```
 
-This builds an optimized `pzip` and puts it in `~/.cargo/bin`
+Either way, cargo builds an optimized `pzip` and puts it in `~/.cargo/bin`
 (`%USERPROFILE%\.cargo\bin` on Windows), which rustup has already added to your
-`PATH`. The build also compiles the bundled xz and zstd libraries, so it needs a
-C compiler: on macOS run `xcode-select --install`, and on Windows install the
-Visual Studio C++ build tools that rustup offers during setup. If you'd rather
-not install it, `cargo build --release --locked` leaves the binary in
-`target/release/pzip`.
+`PATH`. If you'd rather not install it, `cargo build --release --locked` leaves
+the binary in `target/release/pzip`.
+
+If you want to use pzip from your own Rust code, the format, transforms and
+filtered reads live in the [`libpzip`](https://crates.io/crates/libpzip) crate.
 
 ## Usage
 
