@@ -123,3 +123,21 @@ fn version_flag() {
         "unexpected version {version:?}"
     );
 }
+
+#[test]
+fn bench_compares_tools() {
+    // pzip is always available; external tools may not be.
+    let out = Command::new(env!("CARGO_BIN_EXE_pzip"))
+        .args(["bench", "--runs=1", "--tools=pzip:ht,pzip:archive"])
+        .arg(testdata("synth-dns.pcap"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let table = String::from_utf8(out.stdout).unwrap();
+    assert!(table.contains("| pzip ht |"), "{table}");
+    assert!(table.contains("| pzip archive |"), "{table}");
+}

@@ -1,5 +1,6 @@
-//! `pzip bench`: measure pzip's packet orders and block sizes on real inputs,
-//! per codec.
+//! `pzip bench --self`: measure pzip's packet orders and block sizes on real
+//! inputs, per codec. (Plain `pzip bench` compares pzip with other tools; see
+//! `compare.rs`.)
 //!
 //! Every variant is a `Strategy` run through the same container code. The
 //! techniques themselves are fixed by format v7; to compare them, use the
@@ -83,7 +84,7 @@ struct Report {
     variants: Vec<VariantResult>,
 }
 
-fn median(v: &mut [f64]) -> f64 {
+pub(crate) fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.total_cmp(b));
     let n = v.len();
     if n % 2 == 1 {
@@ -297,10 +298,8 @@ fn bench_one(input: &Path, a: &BenchArgs) -> Result<Report> {
         codecs: a.codecs.iter().map(|&(c, l)| codec_name(c, l)).collect(),
         threads: a.threads,
         runs: a.runs,
-        pzip_version: env!("CARGO_PKG_VERSION"),
-        unix_time: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
+        pzip_version: env!("PZIP_VERSION"),
+        unix_time: now_unix(),
         variants: results,
     })
 }
@@ -386,35 +385,65 @@ fn markdown(r: &Report) -> String {
 }
 
 pub fn run(a: &BenchArgs) -> Result<()> {
-    let mut all = String::new();
+    let mut out = Reports::new(a.out_dir.clone());
     for input in &a.inputs {
         let report = bench_one(input, a)?;
-        let md = markdown(&report);
+        out.add(
+            input,
+            &serde_json::to_string_pretty(&report)?,
+            &markdown(&report),
+        )?;
+    }
+    out.finish()
+}
+
+pub(crate) fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Prints each input's Markdown table and, with an output directory, writes
+/// its JSON report right away as `<stamp>-<input stem>.json` (so a long run
+/// keeps what it finished) and all tables at the end as `<stamp>-summary.md`.
+pub(crate) struct Reports {
+    dir: Option<PathBuf>,
+    stamp: String,
+    markdown: String,
+}
+
+impl Reports {
+    pub(crate) fn new(dir: Option<PathBuf>) -> Self {
+        Reports {
+            dir,
+            stamp: utc_stamp(now_unix()),
+            markdown: String::new(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, input: &Path, json: &str, md: &str) -> Result<()> {
         println!("{md}");
-        all += &md;
-        if let Some(dir) = &a.out_dir {
+        self.markdown += md;
+        if let Some(dir) = &self.dir {
             std::fs::create_dir_all(dir)?;
             let stem = input
                 .file_stem()
                 .map_or("input".into(), |s| s.to_string_lossy().into_owned());
-            let path = dir.join(format!("{}-{stem}.json", utc_stamp(report.unix_time)));
-            std::fs::write(&path, serde_json::to_string_pretty(&report)?)?;
+            let path = dir.join(format!("{}-{stem}.json", self.stamp));
+            std::fs::write(&path, json)?;
             eprintln!("   wrote {}", path.display());
         }
+        Ok(())
     }
-    if let Some(dir) = &a.out_dir {
-        let path = dir.join(format!(
-            "{}-summary.md",
-            utc_stamp(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs())
-            )
-        ));
-        std::fs::write(&path, all)?;
-        eprintln!("wrote {}", path.display());
+
+    pub(crate) fn finish(self) -> Result<()> {
+        if let Some(dir) = &self.dir {
+            let path = dir.join(format!("{}-summary.md", self.stamp));
+            std::fs::write(&path, &self.markdown)?;
+            eprintln!("wrote {}", path.display());
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// `YYYYmmdd-HHMMSS` in UTC, without pulling in a date crate.

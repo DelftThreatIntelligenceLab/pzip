@@ -201,5 +201,22 @@ FIRST 2015 forensics captures (4.38 GB), pzip is 2–3% smaller than `xz -9`,
 traffic it is 70% smaller than `xz -9` (73% with `--profile archive`).
 
 The full results and experiment log are not part of this repository.
+
+To run the comparison on your own captures:
+
+```sh
+pzip bench capture.pcap                  # gzip, xz, zstd and pzip head-to-head
+pzip bench -t xz:9,zstd:19,pzip:archive capture.pcap
+pzip bench --self capture.pcap           # pzip's packet orders and block sizes per codec
+```
+
+The head-to-head runs every tool as a command (the installed `gzip`, `xz`
+and `zstd`, skipping any that are missing, and pzip itself), file in and file
+out, and checks that each output decompresses to the original. It uses one
+thread per tool unless you pass `-j`; gzip is always single-threaded.
+Process start-up is part of each timing, so speeds are only meaningful on
+captures of several megabytes or more. `-o DIR` also writes JSON reports and
+a Markdown summary.
+
 Research helpers: `cargo run --release -p libpzip --example header_entropy --
 file.pcap` shows which header bytes still carry entropy after the transforms.

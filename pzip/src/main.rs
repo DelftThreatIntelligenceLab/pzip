@@ -1,6 +1,7 @@
 //! pzip: command-line front end for libpzip.
 
 mod bench;
+mod compare;
 
 mod memory;
 
@@ -114,28 +115,45 @@ enum Cmd {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
-    /// Benchmark pzip's packet orders and block sizes, per codec, against each codec alone on the given pcaps.
+    /// Compare pzip with gzip, xz and zstd on the given pcaps: size and compression and
+    /// decompression speed, each output verified. With --self: pzip's own packet orders and
+    /// block sizes, per codec, against each codec alone.
     Bench {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
-        /// Timed repetitions per measurement (median and best are reported).
-        #[arg(short, long, default_value_t = 5)]
-        runs: usize,
-        /// Codecs to compare, as NAME[:LEVEL] (xz, zstd; level default: the codec's own).
-        /// Repeatable or comma-separated. Every variant runs with each.
-        #[arg(short, long, value_delimiter = ',', default_value = "xz:6,zstd:12", value_parser = parse_codec_spec)]
-        codec: Vec<(Codec, u32)>,
-        /// Only run variants whose name starts with one of these (e.g. plain,flows@16M,services).
-        #[arg(long, value_delimiter = ',')]
-        variants: Vec<String>,
-        /// Threads for pzip variants. Default 1 for a fair comparison with the single-threaded plain codecs.
+        /// Benchmark pzip's own settings (packet orders, block sizes, codecs) instead of comparing
+        /// with other tools.
+        #[arg(long = "self")]
+        self_: bool,
+        /// Tools to compare, as gzip[:LEVEL], xz[:LEVEL], zstd[:LEVEL] (default: the tool's own
+        /// level) or pzip[:PROFILE] (default, ht, archive). Repeatable or comma-separated. Tools
+        /// that are not installed are skipped.
+        #[arg(short, long, value_delimiter = ',', conflicts_with = "self_",
+              default_value = "gzip:6,gzip:9,xz:6,xz:9,zstd:3,zstd:19,pzip:ht,pzip:default,pzip:archive",
+              value_parser = parse_tool_spec)]
+        tools: Vec<compare::Tool>,
+        /// Timed repetitions per measurement (median and best are reported). Default: 3, or 5 with
+        /// --self.
+        #[arg(short, long)]
+        runs: Option<usize>,
+        /// Threads, for every tool that supports them (gzip does not). Default 1, so that every
+        /// tool is compared single-threaded.
         #[arg(short = 'j', long, default_value_t = 1)]
         threads: usize,
-        /// Block sizes, besides a single block.
-        #[arg(long, value_delimiter = ',', default_value = "1M,4M,16M,64M", value_parser = parse_size)]
+        /// --self: codecs to compare, as NAME[:LEVEL] (xz, zstd; level default: the codec's own).
+        /// Repeatable or comma-separated. Every variant runs with each.
+        #[arg(short, long, value_delimiter = ',', default_value = "xz:6,zstd:12", value_parser = parse_codec_spec, requires = "self_")]
+        codec: Vec<(Codec, u32)>,
+        /// --self: only run variants whose name starts with one of these (e.g.
+        /// plain,flows@16M,services).
+        #[arg(long, value_delimiter = ',', requires = "self_")]
+        variants: Vec<String>,
+        /// --self: block sizes, besides a single block.
+        #[arg(long, value_delimiter = ',', default_value = "1M,4M,16M,64M", value_parser = parse_size, requires = "self_")]
         block_sizes: Vec<usize>,
-        /// Filter queries to time (default: busiest host and one mid-sized flow). Repeatable.
-        #[arg(short, long)]
+        /// --self: filter queries to time (default: busiest host and one mid-sized flow).
+        /// Repeatable.
+        #[arg(short, long, requires = "self_")]
         filter: Vec<String>,
         /// Directory for JSON reports and a Markdown summary.
         #[arg(short, long)]
@@ -282,6 +300,11 @@ impl From<CodecArg> for Codec {
             CodecArg::Zstd => Codec::Zstd,
         }
     }
+}
+
+/// "xz:9", "pzip:archive" for `pzip bench --tools`.
+fn parse_tool_spec(s: &str) -> Result<compare::Tool, String> {
+    compare::Tool::parse(s, |p| Profile::from_str(p, false).is_ok())
 }
 
 /// "zstd:12", "xz" for `pzip bench --codec`.
@@ -865,24 +888,36 @@ fn main() -> Result<()> {
         }
         Cmd::Bench {
             inputs,
+            self_,
+            tools,
             runs,
+            threads,
             codec,
             variants,
-            threads,
             block_sizes,
             filter,
             out,
         } => {
-            bench::run(&BenchArgs {
-                inputs,
-                runs,
-                codecs: codec,
-                threads,
-                block_sizes,
-                variants,
-                filters: filter,
-                out_dir: out,
-            })?;
+            if self_ {
+                bench::run(&BenchArgs {
+                    inputs,
+                    runs: runs.unwrap_or(5),
+                    codecs: codec,
+                    threads,
+                    block_sizes,
+                    variants,
+                    filters: filter,
+                    out_dir: out,
+                })?;
+            } else {
+                compare::run(&compare::CompareArgs {
+                    inputs,
+                    tools,
+                    runs: runs.unwrap_or(3),
+                    threads,
+                    out_dir: out,
+                })?;
+            }
         }
         Cmd::Explain {
             input,
