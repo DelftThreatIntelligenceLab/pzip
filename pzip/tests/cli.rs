@@ -4,12 +4,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn pzip(args: &[&str]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_pzip")).args(args).output().unwrap();
-    (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    let out = Command::new(env!("CARGO_BIN_EXE_pzip"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 fn testdata(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../testdata")
+        .join(name)
 }
 
 /// A tree with pcaps (one without a pcap-like name), a non-pcap file and a
@@ -45,13 +53,25 @@ fn compress_a_tree_in_place_and_resume() {
     let root = tree("inplace");
     let (ok, err) = pzip(&["compress", "-k", s(&root)]);
     assert!(!ok, "the corrupt pcap fails the run: {err}");
-    assert!(err.contains("2 pcaps compressed") && err.contains("1 failed"), "{err}");
+    assert!(
+        err.contains("2 pcaps compressed") && err.contains("1 failed"),
+        "{err}"
+    );
     let x = std::fs::read(root.join("a/x.pcap")).unwrap();
-    assert!(restores(&root.join("a/x.pcap.pz"), &x), "originals are kept and archives restore them");
-    assert!(root.join("a/b/snort.log.1.pz").exists(), "pcaps are found by content, not name");
+    assert!(
+        restores(&root.join("a/x.pcap.pz"), &x),
+        "originals are kept and archives restore them"
+    );
+    assert!(
+        root.join("a/b/snort.log.1.pz").exists(),
+        "pcaps are found by content, not name"
+    );
     assert!(!root.join("notes.txt.pz").exists());
     let (_, err) = pzip(&["compress", "-k", s(&root)]);
-    assert!(err.contains("0 pcaps compressed") && err.contains("2 skipped"), "a second run resumes: {err}");
+    assert!(
+        err.contains("0 pcaps compressed") && err.contains("2 skipped"),
+        "a second run resumes: {err}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -64,9 +84,18 @@ fn compress_a_tree_into_a_new_directory_removing_originals() {
     let dns = std::fs::read(root.join("a/b/snort.log.1")).unwrap();
     let (ok, err) = pzip(&["compress", s(&root), "-o", s(&out)]);
     assert!(ok, "{err}");
-    assert!(restores(&out.join("a/b/snort.log.1.pz"), &dns), "the tree is recreated under -o");
-    assert!(!root.join("a/b/snort.log.1").exists() && !root.join("a/x.pcap").exists(), "verified originals are removed by default");
-    assert!(root.join("notes.txt").exists(), "other files are left alone");
+    assert!(
+        restores(&out.join("a/b/snort.log.1.pz"), &dns),
+        "the tree is recreated under -o"
+    );
+    assert!(
+        !root.join("a/b/snort.log.1").exists() && !root.join("a/x.pcap").exists(),
+        "verified originals are removed by default"
+    );
+    assert!(
+        root.join("notes.txt").exists(),
+        "other files are left alone"
+    );
     // --strip-tls is lossy: the original stays even without -k.
     let single = root.join("tls.pcap");
     std::fs::copy(testdata("synth-tls.pcap"), &single).unwrap();

@@ -9,12 +9,12 @@
 //! coder. Each output is verified (byte-identical round trip, and filtered
 //! output equal to naive filtering) before its numbers are reported.
 
+use anyhow::{Context, Result, ensure};
 use libpzip::archive::{self, Archive, Coder, G_INDEX, Options, PacketOrder, Strategy};
 use libpzip::codec::{self, Codec};
 use libpzip::dissect::dissect;
 use libpzip::filter::Expr;
 use libpzip::pcap::PcapFile;
-use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -86,7 +86,11 @@ struct Report {
 fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.total_cmp(b));
     let n = v.len();
-    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
 }
 
 /// Run `f` `runs` times; returns (last result, durations in seconds).
@@ -107,9 +111,25 @@ fn timed<R>(runs: usize, mut f: impl FnMut() -> Result<R>) -> Result<(R, Vec<f64
 fn variants(block_sizes: &[usize], only: &[String]) -> Vec<(String, Option<Strategy>)> {
     let mut v = vec![("plain".to_string(), None)];
     for &b in std::iter::once(&0).chain(block_sizes) {
-        let size = if b == 0 { "single".to_string() } else { fmt_size(b as u64) };
-        v.push((format!("flows@{size}"), Some(Strategy { order: PacketOrder::Flows, block_size: b })));
-        v.push((format!("services@{size}"), Some(Strategy { order: PacketOrder::Services, block_size: b })));
+        let size = if b == 0 {
+            "single".to_string()
+        } else {
+            fmt_size(b as u64)
+        };
+        v.push((
+            format!("flows@{size}"),
+            Some(Strategy {
+                order: PacketOrder::Flows,
+                block_size: b,
+            }),
+        ));
+        v.push((
+            format!("services@{size}"),
+            Some(Strategy {
+                order: PacketOrder::Services,
+                block_size: b,
+            }),
+        ));
     }
     if !only.is_empty() {
         v.retain(|(name, _)| only.iter().any(|p| name.starts_with(p.as_str())));
@@ -146,7 +166,13 @@ fn default_filters(pcap: &PcapFile) -> Vec<String> {
     let mut flows: Vec<_> = per_flow.iter().filter(|(k, _)| k.has_ports()).collect();
     flows.sort_by_key(|(k, b)| (**b, **k));
     if let Some((k, _)) = flows.get(flows.len() / 2) {
-        out.push(format!("host {} and host {} and port {} and port {}", k.ip_a(), k.ip_b(), k.pa, k.pb));
+        out.push(format!(
+            "host {} and host {} and port {} and port {}",
+            k.ip_a(),
+            k.ip_b(),
+            k.pa,
+            k.pb
+        ));
     }
     out
 }
@@ -160,7 +186,11 @@ fn bench_one(input: &Path, a: &BenchArgs) -> Result<Report> {
     let raw = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
     let pcap = PcapFile::parse(&raw)?;
     let mb = raw.len() as f64 / 1e6;
-    let filter_strs: Vec<String> = if a.filters.is_empty() { default_filters(&pcap) } else { a.filters.clone() };
+    let filter_strs: Vec<String> = if a.filters.is_empty() {
+        default_filters(&pcap)
+    } else {
+        a.filters.clone()
+    };
     let filters: Vec<(String, Expr, Vec<u8>)> = filter_strs
         .iter()
         .map(|s| {
@@ -172,7 +202,12 @@ fn bench_one(input: &Path, a: &BenchArgs) -> Result<Report> {
     let variants = variants(&a.block_sizes, &a.variants);
     ensure!(!variants.is_empty(), "no variant matches {:?}", a.variants);
 
-    eprintln!("== {} ({:.1} MB, {} packets)", input.display(), mb, pcap.packets.len());
+    eprintln!(
+        "== {} ({:.1} MB, {} packets)",
+        input.display(),
+        mb,
+        pcap.packets.len()
+    );
     let mut results = Vec::new();
     let mut nflows = 0;
     for &(codec, level) in &a.codecs {
@@ -189,9 +224,17 @@ fn bench_one(input: &Path, a: &BenchArgs) -> Result<Report> {
                     (c.len() as u64, ct, dt, 0, 1, Vec::new())
                 }
                 Some(st) => {
-                    let opts = Options { strategy: *st, threads: a.threads, ..Default::default() }.with_coder(Coder { codec, level });
-                    let (c, ct) = timed(a.runs, || archive::compress(&PcapFile::parse(&raw)?, &opts))?;
-                    let (d, dt) = timed(a.runs, || Ok(Archive::open(&c)?.decompress(None, a.threads)?.0))?;
+                    let opts = Options {
+                        strategy: *st,
+                        threads: a.threads,
+                        ..Default::default()
+                    }
+                    .with_coder(Coder { codec, level });
+                    let (c, ct) =
+                        timed(a.runs, || archive::compress(&PcapFile::parse(&raw)?, &opts))?;
+                    let (d, dt) = timed(a.runs, || {
+                        Ok(Archive::open(&c)?.decompress(None, a.threads)?.0)
+                    })?;
                     ensure!(d == raw, "{cname} {name}: round trip mismatch");
                     let ar = Archive::open(&c)?;
                     nflows = ar.nflows;
@@ -199,8 +242,13 @@ fn bench_one(input: &Path, a: &BenchArgs) -> Result<Report> {
                     let mut fres = Vec::new();
                     {
                         for (fs, e, expect) in &filters {
-                            let ((out, stats), mut ft) = timed(a.runs, || Archive::open(&c)?.decompress(Some(e), a.threads))?;
-                            ensure!(&out == expect, "{cname} {name}: filtered output for '{fs}' differs from naive filtering");
+                            let ((out, stats), mut ft) = timed(a.runs, || {
+                                Archive::open(&c)?.decompress(Some(e), a.threads)
+                            })?;
+                            ensure!(
+                                &out == expect,
+                                "{cname} {name}: filtered output for '{fs}' differs from naive filtering"
+                            );
                             fres.push(FilterResult {
                                 filter: fs.clone(),
                                 packets_out: stats.packets_out,
@@ -250,7 +298,9 @@ fn bench_one(input: &Path, a: &BenchArgs) -> Result<Report> {
         threads: a.threads,
         runs: a.runs,
         pzip_version: env!("CARGO_PKG_VERSION"),
-        unix_time: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        unix_time: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
         variants: results,
     })
 }
@@ -272,14 +322,31 @@ fn markdown(r: &Report) -> String {
     for v in &r.variants {
         s += &format!(
             "| {} | {} | {} | {:.2} | {:+.1}% | {:.1} | {} | {} | {:.2} | {:.1} |\n",
-            v.codec, v.name, v.size, v.ratio, v.vs_plain_pct, v.bytes_per_packet, v.index_bytes, v.blocks,
-            v.compress_mbps_median, v.decompress_mbps_median
+            v.codec,
+            v.name,
+            v.size,
+            v.ratio,
+            v.vs_plain_pct,
+            v.bytes_per_packet,
+            v.index_bytes,
+            v.blocks,
+            v.compress_mbps_median,
+            v.decompress_mbps_median
         );
     }
     // Across codecs: one row per variant, size and compression speed per codec.
     if r.codecs.len() > 1 {
-        let names: Vec<&str> = r.variants.iter().filter(|v| v.codec == r.codecs[0]).map(|v| v.name.as_str()).collect();
-        s += &format!("\n| variant | {} |\n|---|{}\n", r.codecs.join(" | "), "---:|".repeat(r.codecs.len()));
+        let names: Vec<&str> = r
+            .variants
+            .iter()
+            .filter(|v| v.codec == r.codecs[0])
+            .map(|v| v.name.as_str())
+            .collect();
+        s += &format!(
+            "\n| variant | {} |\n|---|{}\n",
+            r.codecs.join(" | "),
+            "---:|".repeat(r.codecs.len())
+        );
         for n in names {
             s += &format!("| {n} |");
             for c in &r.codecs {
@@ -291,15 +358,26 @@ fn markdown(r: &Report) -> String {
             s += "\n";
         }
     }
-    let filtered: Vec<_> = r.variants.iter().filter(|v| !v.filters.is_empty()).collect();
+    let filtered: Vec<_> = r
+        .variants
+        .iter()
+        .filter(|v| !v.filters.is_empty())
+        .collect();
     if !filtered.is_empty() {
         s += "\n| codec | variant | filter | packets | read (B) | read % | blocks read | ms |\n|---|---|---|---:|---:|---:|---:|---:|\n";
         for v in filtered {
             for f in &v.filters {
                 s += &format!(
                     "| {} | {} | `{}` | {} | {} | {:.1}% | {}/{} | {:.1} |\n",
-                    v.codec, v.name, f.filter, f.packets_out, f.compressed_read, f.read_fraction * 100.0,
-                    f.blocks_read, f.blocks_total, f.ms_median
+                    v.codec,
+                    v.name,
+                    f.filter,
+                    f.packets_out,
+                    f.compressed_read,
+                    f.read_fraction * 100.0,
+                    f.blocks_read,
+                    f.blocks_total,
+                    f.ms_median
                 );
             }
         }
@@ -316,14 +394,23 @@ pub fn run(a: &BenchArgs) -> Result<()> {
         all += &md;
         if let Some(dir) = &a.out_dir {
             std::fs::create_dir_all(dir)?;
-            let stem = input.file_stem().map_or("input".into(), |s| s.to_string_lossy().into_owned());
+            let stem = input
+                .file_stem()
+                .map_or("input".into(), |s| s.to_string_lossy().into_owned());
             let path = dir.join(format!("{}-{stem}.json", utc_stamp(report.unix_time)));
             std::fs::write(&path, serde_json::to_string_pretty(&report)?)?;
             eprintln!("   wrote {}", path.display());
         }
     }
     if let Some(dir) = &a.out_dir {
-        let path = dir.join(format!("{}-summary.md", utc_stamp(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))));
+        let path = dir.join(format!(
+            "{}-summary.md",
+            utc_stamp(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs())
+            )
+        ));
         std::fs::write(&path, all)?;
         eprintln!("wrote {}", path.display());
     }
@@ -343,7 +430,12 @@ fn utc_stamp(unix: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + (m <= 2) as i64;
-    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
 }
 
 #[cfg(test)]

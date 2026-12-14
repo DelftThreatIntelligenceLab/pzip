@@ -72,7 +72,14 @@ pub struct Link {
 
 /// Build an Ethernet frame carrying an IPv4/IPv6 packet with the given L4 bytes.
 /// For TCP/UDP the L4 checksum (at `csum_off`) is filled in.
-pub fn frame(link: Link, src: &Endpoint, dst: &Endpoint, proto: u8, ipid: u16, l4: &[u8]) -> Vec<u8> {
+pub fn frame(
+    link: Link,
+    src: &Endpoint,
+    dst: &Endpoint,
+    proto: u8,
+    ipid: u16,
+    l4: &[u8],
+) -> Vec<u8> {
     let mut l4 = l4.to_vec();
     let csum_off = match proto {
         6 => Some(16),
@@ -94,7 +101,12 @@ pub fn frame(link: Link, src: &Endpoint, dst: &Endpoint, proto: u8, ipid: u16, l
         out.extend_from_slice(&src.ip);
         out.extend_from_slice(&dst.ip);
         if let Some(o) = csum_off {
-            let pseudo = [&src.ip[..], &dst.ip[..], &(len as u32).to_be_bytes(), &[0, 0, 0, proto]];
+            let pseudo = [
+                &src.ip[..],
+                &dst.ip[..],
+                &(len as u32).to_be_bytes(),
+                &[0, 0, 0, proto],
+            ];
             let c = checksum(&[pseudo[0], pseudo[1], pseudo[2], pseudo[3], &l4]);
             l4[o..o + 2].copy_from_slice(&c.to_be_bytes());
         }
@@ -110,7 +122,13 @@ pub fn frame(link: Link, src: &Endpoint, dst: &Endpoint, proto: u8, ipid: u16, l
         ip[10..12].copy_from_slice(&c.to_be_bytes());
         out.extend_from_slice(&ip);
         if let Some(o) = csum_off {
-            let c = checksum(&[&src.ip[..4], &dst.ip[..4], &[0, proto], &len.to_be_bytes(), &l4]);
+            let c = checksum(&[
+                &src.ip[..4],
+                &dst.ip[..4],
+                &[0, proto],
+                &len.to_be_bytes(),
+                &l4,
+            ]);
             l4[o..o + 2].copy_from_slice(&c.to_be_bytes());
         }
     }
@@ -122,7 +140,15 @@ pub fn frame(link: Link, src: &Endpoint, dst: &Endpoint, proto: u8, ipid: u16, l
     out
 }
 
-pub fn tcp_header(sp: u16, dp: u16, seq: u32, ack: u32, flags: u8, win: u16, payload: &[u8]) -> Vec<u8> {
+pub fn tcp_header(
+    sp: u16,
+    dp: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    win: u16,
+    payload: &[u8],
+) -> Vec<u8> {
     let mut t = Vec::with_capacity(20 + payload.len());
     t.extend_from_slice(&sp.to_be_bytes());
     t.extend_from_slice(&dp.to_be_bytes());
@@ -181,7 +207,14 @@ impl Conn {
         }
     }
 
-    fn emit(&mut self, out: &mut Timeline, rng: &mut Rng, from_client: bool, flags: u8, payload: &[u8]) {
+    fn emit(
+        &mut self,
+        out: &mut Timeline,
+        rng: &mut Rng,
+        from_client: bool,
+        flags: u8,
+        payload: &[u8],
+    ) {
         let (src, dst, seq, ack, ipid) = if from_client {
             self.c_ipid = self.c_ipid.wrapping_add(1);
             (self.c, self.s, self.c_seq, self.s_seq, self.c_ipid)
@@ -214,7 +247,11 @@ impl Conn {
         let mss = if self.link.v6 { 1428 } else { 1448 };
         let chunks: Vec<&[u8]> = data.chunks(mss).collect();
         for (i, chunk) in chunks.iter().enumerate() {
-            let flags = if i + 1 == chunks.len() { ACK | PSH } else { ACK };
+            let flags = if i + 1 == chunks.len() {
+                ACK | PSH
+            } else {
+                ACK
+            };
             let before = out.len();
             let seq_before = if from_client { self.c_seq } else { self.s_seq };
             self.emit(out, rng, from_client, flags, chunk);
@@ -229,10 +266,18 @@ impl Conn {
                 } else {
                     // Retransmit the same segment.
                     let seq_after = if from_client { self.c_seq } else { self.s_seq };
-                    if from_client { self.c_seq = seq_before } else { self.s_seq = seq_before }
+                    if from_client {
+                        self.c_seq = seq_before
+                    } else {
+                        self.s_seq = seq_before
+                    }
                     self.t_us += rng.range(10_000, 200_000);
                     self.emit(out, rng, from_client, flags, chunk);
-                    if from_client { self.c_seq = seq_after } else { self.s_seq = seq_after }
+                    if from_client {
+                        self.c_seq = seq_after
+                    } else {
+                        self.s_seq = seq_after
+                    }
                 }
             }
             if i % 2 == 1 || i + 1 == chunks.len() {
@@ -249,15 +294,24 @@ impl Conn {
 }
 
 const WORDS: &[&str] = &[
-    "the", "network", "packet", "server", "client", "request", "response", "data", "stream", "flow", "index",
-    "compress", "value", "error", "warning", "session", "user", "account", "update", "delete", "create", "query",
-    "result", "status", "token", "cache", "image", "video", "page", "search", "content", "header", "footer", "menu",
-    "product", "price", "order", "cart", "checkout", "login", "logout", "profile", "settings", "message", "notify",
+    "the", "network", "packet", "server", "client", "request", "response", "data", "stream",
+    "flow", "index", "compress", "value", "error", "warning", "session", "user", "account",
+    "update", "delete", "create", "query", "result", "status", "token", "cache", "image", "video",
+    "page", "search", "content", "header", "footer", "menu", "product", "price", "order", "cart",
+    "checkout", "login", "logout", "profile", "settings", "message", "notify",
 ];
 
 const HOSTS: &[&str] = &[
-    "www.example.com", "api.example.com", "cdn.static-assets.net", "login.corp.internal", "mail.example.org",
-    "updates.vendor.io", "tracker.ads-network.com", "images.photos.example", "video.stream.example", "docs.wiki.org",
+    "www.example.com",
+    "api.example.com",
+    "cdn.static-assets.net",
+    "login.corp.internal",
+    "mail.example.org",
+    "updates.vendor.io",
+    "tracker.ads-network.com",
+    "images.photos.example",
+    "video.stream.example",
+    "docs.wiki.org",
 ];
 
 pub fn words(rng: &mut Rng, n: usize) -> String {
@@ -291,8 +345,12 @@ fn http_response(rng: &mut Rng) -> Vec<u8> {
         }
     } else {
         let w = rng.range(50, 4_000) as usize;
-        format!("<html><head><title>{}</title></head><body><p>{}</p></body></html>", words(rng, 4), words(rng, w))
-            .into_bytes()
+        format!(
+            "<html><head><title>{}</title></head><body><p>{}</p></body></html>",
+            words(rng, 4),
+            words(rng, w)
+        )
+        .into_bytes()
     };
     let mut r = format!(
         "HTTP/1.1 200 OK\r\nServer: nginx/1.25.3\r\nDate: Mon, 28 Oct 2026 12:{:02}:{:02} GMT\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: keep-alive\r\nCache-Control: max-age=3600\r\n\r\n",
@@ -319,10 +377,14 @@ pub struct TlsGen {
 
 impl TlsGen {
     pub fn new(rng: &mut Rng) -> TlsGen {
-        TlsGen { certs: (0..HOSTS.len()).map(|_| {
-            let n = rng.range(1_500, 4_000) as usize;
-            rng.bytes(n)
-        }).collect() }
+        TlsGen {
+            certs: (0..HOSTS.len())
+                .map(|_| {
+                    let n = rng.range(1_500, 4_000) as usize;
+                    rng.bytes(n)
+                })
+                .collect(),
+        }
     }
 
     pub fn client_hello(&self, rng: &mut Rng, sni: &str) -> Vec<u8> {
@@ -330,7 +392,10 @@ impl TlsGen {
         h.extend(rng.bytes(32));
         h.push(32);
         h.extend(rng.bytes(32));
-        let suites: &[u8] = &[0x13, 0x01, 0x13, 0x03, 0x13, 0x02, 0xc0, 0x2b, 0xc0, 0x2f, 0xcc, 0xa9, 0xcc, 0xa8, 0xc0, 0x2c, 0xc0, 0x30];
+        let suites: &[u8] = &[
+            0x13, 0x01, 0x13, 0x03, 0x13, 0x02, 0xc0, 0x2b, 0xc0, 0x2f, 0xcc, 0xa9, 0xcc, 0xa8,
+            0xc0, 0x2c, 0xc0, 0x30,
+        ];
         h.extend_from_slice(&(suites.len() as u16).to_be_bytes());
         h.extend_from_slice(suites);
         h.extend_from_slice(&[1, 0]);
@@ -340,8 +405,12 @@ impl TlsGen {
         ext.push(0);
         ext.extend_from_slice(&(sni.len() as u16).to_be_bytes());
         ext.extend_from_slice(sni.as_bytes());
-        ext.extend_from_slice(&[0, 0x0a, 0, 0x0c, 0, 0x0a, 0, 0x1d, 0, 0x17, 0, 0x18, 0, 0x19, 0x01, 0x00]);
-        ext.extend_from_slice(&[0, 0x0b, 0, 2, 1, 0, 0, 0x23, 0, 0, 0, 0x10, 0, 0x0e, 0, 0x0c, 2, b'h', b'2', 8]);
+        ext.extend_from_slice(&[
+            0, 0x0a, 0, 0x0c, 0, 0x0a, 0, 0x1d, 0, 0x17, 0, 0x18, 0, 0x19, 0x01, 0x00,
+        ]);
+        ext.extend_from_slice(&[
+            0, 0x0b, 0, 2, 1, 0, 0, 0x23, 0, 0, 0, 0x10, 0, 0x0e, 0, 0x0c, 2, b'h', b'2', 8,
+        ]);
         ext.extend_from_slice(b"http/1.1");
         h.extend_from_slice(&(ext.len() as u16).to_be_bytes());
         h.extend(ext);
@@ -414,18 +483,29 @@ impl Hosts {
         Hosts {
             clients4: (0..40).map(|_| endpoint(rng, false, 10, 0)).collect(),
             clients6: (0..10).map(|_| endpoint(rng, true, 1, 0)).collect(),
-            servers4: (0..HOSTS.len()).map(|_| endpoint(rng, false, 93, 0)).collect(),
-            servers6: (0..HOSTS.len()).map(|_| endpoint(rng, true, 2, 0)).collect(),
+            servers4: (0..HOSTS.len())
+                .map(|_| endpoint(rng, false, 93, 0))
+                .collect(),
+            servers6: (0..HOSTS.len())
+                .map(|_| endpoint(rng, true, 2, 0))
+                .collect(),
         }
     }
 
     fn pair(&self, rng: &mut Rng, sport: u16) -> (Link, Endpoint, Endpoint, usize) {
         let v6 = rng.chance(0.2);
-        let link = Link { v6, vlan: if rng.chance(0.1) { Some(100) } else { None } };
+        let link = Link {
+            v6,
+            vlan: if rng.chance(0.1) { Some(100) } else { None },
+        };
         let si = rng.below(HOSTS.len() as u64) as usize;
         let mut c = *rng.pick(if v6 { &self.clients6 } else { &self.clients4 });
         c.port = rng.range(32_768, 61_000) as u16;
-        let mut s = if v6 { self.servers6[si] } else { self.servers4[si] };
+        let mut s = if v6 {
+            self.servers6[si]
+        } else {
+            self.servers4[si]
+        };
         s.port = sport;
         (link, c, s, si)
     }
@@ -449,7 +529,14 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 6] = [Scenario::Web, Scenario::Tls, Scenario::Dns, Scenario::Bulk, Scenario::Mixed, Scenario::Telescope];
+    pub const ALL: [Scenario; 6] = [
+        Scenario::Web,
+        Scenario::Tls,
+        Scenario::Dns,
+        Scenario::Bulk,
+        Scenario::Mixed,
+        Scenario::Telescope,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -466,7 +553,9 @@ impl Scenario {
 /// Telescope traffic: `n` packets into a dark net, nearly all unsolicited
 /// and unanswered. See `Scenario::Telescope`.
 fn telescope(rng: &mut Rng, n: usize, t0: u64, span_us: u64) -> Timeline {
-    const COMMON: [u16; 16] = [23, 22, 80, 443, 445, 3389, 8080, 2323, 5555, 1433, 3306, 6379, 8443, 21, 25, 5900];
+    const COMMON: [u16; 16] = [
+        23, 22, 80, 443, 445, 3389, 8080, 2323, 5555, 1433, 3306, 6379, 8443, 21, 25, 5900,
+    ];
     const UDP: [u16; 7] = [53, 123, 161, 1900, 5060, 11211, 19];
     let (router, sensor) = ([0x00, 0x16, 0x3e, 0, 0, 1], [0x00, 0x50, 0x56, 0x9c, 0, 2]);
     let v4 = |a: u32| {
@@ -476,8 +565,14 @@ fn telescope(rng: &mut Rng, n: usize, t0: u64, span_us: u64) -> Timeline {
     };
     // A few heavy scanners (some with a fixed source port, like masscan) and
     // a long tail of sources seen once or twice.
-    let scanners: Vec<(u32, Option<u16>)> =
-        (0..40).map(|_| (rng.next_u64() as u32, rng.chance(0.5).then(|| rng.range(40_000, 65_000) as u16))).collect();
+    let scanners: Vec<(u32, Option<u16>)> = (0..40)
+        .map(|_| {
+            (
+                rng.next_u64() as u32,
+                rng.chance(0.5).then(|| rng.range(40_000, 65_000) as u16),
+            )
+        })
+        .collect();
     let mut sweep: Vec<u16> = vec![1; scanners.len()];
     let mut tl = Vec::with_capacity(n);
     for _ in 0..n {
@@ -485,23 +580,54 @@ fn telescope(rng: &mut Rng, n: usize, t0: u64, span_us: u64) -> Timeline {
         let v6 = rng.chance(0.03);
         let dark = |rng: &mut Rng| {
             if v6 {
-                let mut ip = [0x20, 0x01, 0x0d, 0xb8, 0x0d, 0xa7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                let mut ip = [
+                    0x20, 0x01, 0x0d, 0xb8, 0x0d, 0xa7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ];
                 ip[8..].copy_from_slice(&rng.bytes(8));
                 ip
             } else {
                 v4((198 << 24) | (18 << 16) | rng.below(1 << 16) as u32)
             }
         };
-        let remote = |rng: &mut Rng| if v6 { let mut ip = [0x2a, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; ip[2..].copy_from_slice(&rng.bytes(14)); ip } else { v4(rng.next_u64() as u32) };
+        let remote = |rng: &mut Rng| {
+            if v6 {
+                let mut ip = [0x2a, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                ip[2..].copy_from_slice(&rng.bytes(14));
+                ip
+            } else {
+                v4(rng.next_u64() as u32)
+            }
+        };
         let link = Link { v6, vlan: None };
         let ipid = rng.next_u64() as u16;
         let r = rng.below(100);
         let (src, dst, proto, l4) = if r < 10 {
             // Backscatter: a DoS victim answers spoofed SYNs from the dark net.
-            let src = Endpoint { ip: remote(rng), port: *rng.pick(&[80u16, 443, 53, 25, 22]), mac: router };
-            let dst = Endpoint { ip: dark(rng), port: rng.range(1024, 65_536) as u16, mac: sensor };
+            let src = Endpoint {
+                ip: remote(rng),
+                port: *rng.pick(&[80u16, 443, 53, 25, 22]),
+                mac: router,
+            };
+            let dst = Endpoint {
+                ip: dark(rng),
+                port: rng.range(1024, 65_536) as u16,
+                mac: sensor,
+            };
             let flags = if rng.chance(0.6) { 0x12 } else { 0x14 };
-            (src, dst, 6, tcp_header(src.port, dst.port, rng.next_u64() as u32, rng.next_u64() as u32, flags, 0, &[]))
+            (
+                src,
+                dst,
+                6,
+                tcp_header(
+                    src.port,
+                    dst.port,
+                    rng.next_u64() as u32,
+                    rng.next_u64() as u32,
+                    flags,
+                    0,
+                    &[],
+                ),
+            )
         } else {
             let (ip, sport) = if rng.chance(0.35) && !v6 {
                 let k = rng.below(scanners.len() as u64) as usize;
@@ -519,11 +645,24 @@ fn telescope(rng: &mut Rng, n: usize, t0: u64, span_us: u64) -> Timeline {
                 None if rng.chance(0.5) => *rng.pick(&COMMON),
                 None => rng.range(1, 65_536) as u16,
             };
-            let src = Endpoint { ip, port: sp, mac: router };
-            let mut dst = Endpoint { ip: dark(rng), port: dp, mac: sensor };
+            let src = Endpoint {
+                ip,
+                port: sp,
+                mac: router,
+            };
+            let mut dst = Endpoint {
+                ip: dark(rng),
+                port: dp,
+                mac: sensor,
+            };
             if r < 85 {
                 let win = *rng.pick(&[1024u16, 14_600, 29_200, 65_535]);
-                (src, dst, 6, tcp_header(sp, dp, rng.next_u64() as u32, 0, 0x02, win, &[]))
+                (
+                    src,
+                    dst,
+                    6,
+                    tcp_header(sp, dp, rng.next_u64() as u32, 0, 0x02, win, &[]),
+                )
             } else if r < 97 {
                 dst.port = *rng.pick(&UDP);
                 let n = *rng.pick(&[8usize, 16, 40, 48]);
@@ -621,9 +760,15 @@ pub fn generate(scenario: Scenario, seed: u64, scale: usize) -> PcapFile {
                 r.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0x0e, 0x10, 0, 4]);
                 r.extend_from_slice(&s.ip[..4]);
                 let ipid = rng.next_u64() as u16;
-                tl.push((start, frame(link, &c, &s, 17, ipid, &udp_header(c.port, 53, &q))));
+                tl.push((
+                    start,
+                    frame(link, &c, &s, 17, ipid, &udp_header(c.port, 53, &q)),
+                ));
                 let t = start + rng.range(500, 30_000);
-                tl.push((t, frame(link, &s, &c, 17, ipid ^ 0x5a5a, &udp_header(53, c.port, &r))));
+                tl.push((
+                    t,
+                    frame(link, &s, &c, 17, ipid ^ 0x5a5a, &udp_header(53, c.port, &r)),
+                ));
             }
             _ => {
                 let (link, c, s, _) = hosts.pair(&mut rng, 514);
@@ -661,5 +806,10 @@ pub fn generate(scenario: Scenario, seed: u64, scale: usize) -> PcapFile {
         })
         .collect();
     let header = make_header(false, false, 1);
-    PcapFile { header, format: crate::pcap::Format::parse(&header).unwrap(), packets, trailer: Vec::new() }
+    PcapFile {
+        header,
+        format: crate::pcap::Format::parse(&header).unwrap(),
+        packets,
+        trailer: Vec::new(),
+    }
 }

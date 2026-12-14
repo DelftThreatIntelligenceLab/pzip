@@ -93,12 +93,15 @@ fn xz_compress_with(data: &[u8], level: u32, nice_len: Option<u32>) -> Vec<u8> {
     if let Some(n) = nice_len {
         opts.nice_len(n);
     }
-    let want = (data.len().max(4096) as u64).next_power_of_two().min(1 << 26) as u32;
+    let want = (data.len().max(4096) as u64)
+        .next_power_of_two()
+        .min(1 << 26) as u32;
     opts.dict_size(want);
     let mut filters = Filters::new();
     filters.lzma2(&opts);
     let stream = Stream::new_stream_encoder(&filters, Check::Crc32).expect("xz encoder");
-    let mut enc = xz2::write::XzEncoder::new_stream(Vec::with_capacity(data.len() / 4 + 64), stream);
+    let mut enc =
+        xz2::write::XzEncoder::new_stream(Vec::with_capacity(data.len() / 4 + 64), stream);
     enc.write_all(data).expect("in-memory write");
     enc.finish().expect("in-memory finish")
 }
@@ -142,7 +145,9 @@ impl Codec {
 pub fn compress(codec: Codec, data: &[u8], level: u32) -> Vec<u8> {
     match codec {
         Codec::Xz => xz_compress(data, level),
-        Codec::Zstd => zstd::bulk::compress(data, level.clamp(1, 22) as i32).expect("in-memory zstd"),
+        Codec::Zstd => {
+            zstd::bulk::compress(data, level.clamp(1, 22) as i32).expect("in-memory zstd")
+        }
     }
 }
 
@@ -155,7 +160,11 @@ pub fn compress_memory(codec: Codec, level: u32, len: usize) -> usize {
         Codec::Zstd => {
             // SAFETY: pure functions of their arguments.
             unsafe {
-                let cp = zstd::zstd_safe::zstd_sys::ZSTD_getCParams(level.clamp(1, 22) as i32, len as u64, 0);
+                let cp = zstd::zstd_safe::zstd_sys::ZSTD_getCParams(
+                    level.clamp(1, 22) as i32,
+                    len as u64,
+                    0,
+                );
                 zstd::zstd_safe::zstd_sys::ZSTD_estimateCCtxSize_usingCParams(cp)
             }
         }
@@ -217,7 +226,14 @@ impl<W: Write + ?Sized> Write for Counting<'_, W> {
 /// takes at most about that much memory (a lower zstd level, a smaller xz
 /// dictionary). The bytes may differ from `compress`'s, but
 /// either decodes with `decompress`.
-pub fn compress_reader(codec: Codec, level: u32, r: &mut dyn Read, len: u64, w: &mut dyn Write, max_mem: usize) -> Result<u64> {
+pub fn compress_reader(
+    codec: Codec,
+    level: u32,
+    r: &mut dyn Read,
+    len: u64,
+    w: &mut dyn Write,
+    max_mem: usize,
+) -> Result<u64> {
     if len == 0 {
         return Ok(0);
     }
@@ -226,7 +242,8 @@ pub fn compress_reader(codec: Codec, level: u32, r: &mut dyn Read, len: u64, w: 
     match codec {
         Codec::Zstd => {
             let mut level = level.clamp(1, 22);
-            while max_mem > 0 && level > 1 && compress_memory(codec, level, len as usize) > max_mem {
+            while max_mem > 0 && level > 1 && compress_memory(codec, level, len as usize) > max_mem
+            {
                 level -= 1;
             }
             let mut enc = zstd::stream::write::Encoder::new(&mut cw, level as i32)?;
@@ -238,7 +255,10 @@ pub fn compress_reader(codec: Codec, level: u32, r: &mut dyn Read, len: u64, w: 
         Codec::Xz => {
             let mut opts = LzmaOptions::new_preset(level.min(9)).expect("valid xz preset");
             let mut want = (len.max(4096)).next_power_of_two().min(1 << 26);
-            while max_mem > 0 && want > 1 << 16 && compress_memory(codec, level, want as usize) > max_mem {
+            while max_mem > 0
+                && want > 1 << 16
+                && compress_memory(codec, level, want as usize) > max_mem
+            {
                 want >>= 1;
             }
             opts.dict_size(want as u32);
@@ -266,11 +286,20 @@ pub fn decompress_reader<'r>(codec: Codec, r: impl Read + 'r) -> Result<Box<dyn 
 /// preserving order. Workers claim contiguous chunks (about 8 per thread)
 /// and collect results locally, so cheap per-item work does not contend on
 /// shared state; with few, heavy items each chunk is a single item.
-pub fn par_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     par_map_chunked(items, threads, items.len().div_ceil(threads.max(1) * 8), f)
 }
 
-pub(crate) fn par_map_chunked<T: Sync, R: Send>(items: &[T], threads: usize, chunk: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn par_map_chunked<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    chunk: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let threads = threads.max(1).min(items.len());
     if threads <= 1 {
         return items.iter().map(f).collect();
@@ -294,7 +323,10 @@ pub(crate) fn par_map_chunked<T: Sync, R: Send>(items: &[T], threads: usize, chu
                 })
             })
             .collect();
-        workers.into_iter().map(|w| w.join().expect("worker panicked")).collect()
+        workers
+            .into_iter()
+            .map(|w| w.join().expect("worker panicked"))
+            .collect()
     });
     let mut chunks: Vec<(usize, Vec<R>)> = parts.into_iter().flatten().collect();
     chunks.sort_unstable_by_key(|(c, _)| *c);
@@ -331,7 +363,9 @@ impl Default for Trace {
 
 impl Trace {
     pub fn new() -> Trace {
-        Trace(std::env::var_os("PZIP_TRACE").map(|_| std::cell::Cell::new(std::time::Instant::now())))
+        Trace(
+            std::env::var_os("PZIP_TRACE").map(|_| std::cell::Cell::new(std::time::Instant::now())),
+        )
     }
 
     pub fn on(&self) -> bool {
@@ -340,7 +374,11 @@ impl Trace {
 
     pub fn phase(&self, name: &str) {
         if let Some(t) = &self.0 {
-            eprintln!("trace: {name:<16} {:>8.3}s{}", t.get().elapsed().as_secs_f64(), rss_note());
+            eprintln!(
+                "trace: {name:<16} {:>8.3}s{}",
+                t.get().elapsed().as_secs_f64(),
+                rss_note()
+            );
             t.set(std::time::Instant::now());
         }
     }
@@ -348,9 +386,20 @@ impl Trace {
 
 /// Resident memory now and at its peak, on Linux (empty elsewhere).
 fn rss_note() -> String {
-    let Ok(st) = std::fs::read_to_string("/proc/self/status") else { return String::new() };
-    let kib = |k: &str| st.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0);
-    format!("  rss {:>5} MiB  peak {:>5} MiB", kib("VmRSS:") >> 10, kib("VmHWM:") >> 10)
+    let Ok(st) = std::fs::read_to_string("/proc/self/status") else {
+        return String::new();
+    };
+    let kib = |k: &str| {
+        st.lines()
+            .find(|l| l.starts_with(k))
+            .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    format!(
+        "  rss {:>5} MiB  peak {:>5} MiB",
+        kib("VmRSS:") >> 10,
+        kib("VmHWM:") >> 10
+    )
 }
 
 pub fn default_threads() -> usize {
@@ -416,9 +465,18 @@ mod tests {
         let tuned = compress_headers(Codec::Xz, &data, 6, Some(128));
         assert_ne!(tuned, xz_compress(&data, 6));
         assert_eq!(xz_decompress(&tuned, 0).unwrap(), data);
-        assert_eq!(compress_headers(Codec::Xz, &data, 6, None), xz_compress(&data, 6));
-        assert_eq!(compress_headers(Codec::Xz, &data, 3, Some(128)), xz_compress(&data, 3));
-        assert_eq!(compress_headers(Codec::Zstd, &data, 12, Some(128)), compress(Codec::Zstd, &data, 12));
+        assert_eq!(
+            compress_headers(Codec::Xz, &data, 6, None),
+            xz_compress(&data, 6)
+        );
+        assert_eq!(
+            compress_headers(Codec::Xz, &data, 3, Some(128)),
+            xz_compress(&data, 3)
+        );
+        assert_eq!(
+            compress_headers(Codec::Zstd, &data, 12, Some(128)),
+            compress(Codec::Zstd, &data, 12)
+        );
     }
 
     #[test]
@@ -428,7 +486,10 @@ mod tests {
             let want: Vec<u32> = v.iter().map(|x| x * 2).collect();
             for t in [1, 2, 3, 8, 64] {
                 assert_eq!(par_map(&v, t, |x| x * 2), want);
-                assert_eq!(par_map_largest_first(&v, t, |&x| (x % 7) as usize, |x| x * 2), want);
+                assert_eq!(
+                    par_map_largest_first(&v, t, |&x| (x % 7) as usize, |x| x * 2),
+                    want
+                );
             }
         }
     }

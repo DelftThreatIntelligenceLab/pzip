@@ -93,7 +93,13 @@ fn swap_len(d: &mut [u8], o: usize, len: usize) {
         return;
     }
     let v = rd16(d, o) as usize;
-    let x = if v == len { 0 } else if v == 0 { len } else { v };
+    let x = if v == len {
+        0
+    } else if v == 0 {
+        len
+    } else {
+        v
+    };
     d[o..o + 2].copy_from_slice(&(x as u16).to_be_bytes());
 }
 
@@ -134,8 +140,7 @@ impl DeltaCtx {
         }
         let [s0, s1] = self.state.entry(key).or_default();
         let (st, peer) = if dis.dir == 0 { (s0, s1) } else { (s1, s0) };
-        if let Some(o) = dis.mac_off.filter(|&o| o + 12 <= d.len())
-        {
+        if let Some(o) = dis.mac_off.filter(|&o| o + 12 <= d.len()) {
             let mac = &mut d[o..o + 12];
             // The peer's frames carry the same two addresses, swapped.
             let swap = |m: [u8; 12]| {
@@ -147,10 +152,13 @@ impl DeltaCtx {
             let pred = st.mac.or(peer.mac.map(swap)).unwrap_or_default();
             let orig: [u8; 12] = mac.try_into().unwrap();
             mac.iter_mut().zip(pred).for_each(|(b, p)| *b ^= p);
-            st.mac = Some(if decode { mac.try_into().unwrap() } else { orig });
+            st.mac = Some(if decode {
+                mac.try_into().unwrap()
+            } else {
+                orig
+            });
         }
-        if let Some(o) = dis.ipid_off.filter(|&o| o + 2 <= d.len())
-        {
+        if let Some(o) = dis.ipid_off.filter(|&o| o + 2 <= d.len()) {
             let v = rd16(d, o);
             let (out, actual) = if decode {
                 let a = v.wrapping_add(st.ipid);
@@ -186,8 +194,16 @@ impl DeltaCtx {
             }
             let cands = &cands[..peer.nends];
             let v = rd32(d, o + 4);
-            let ack = if decode { rank_decode(v, cands).wrapping_add(st.ack) } else { v };
-            let out = if decode { ack } else { rank_encode(ack.wrapping_sub(st.ack), cands) };
+            let ack = if decode {
+                rank_decode(v, cands).wrapping_add(st.ack)
+            } else {
+                v
+            };
+            let out = if decode {
+                ack
+            } else {
+                rank_encode(ack.wrapping_sub(st.ack), cands)
+            };
             d[o + 4..o + 8].copy_from_slice(&out.to_be_bytes());
             ack
         };
@@ -195,7 +211,11 @@ impl DeltaCtx {
         if o + 12 <= d.len() {
             let v = rd16(d, o + 10);
             let win = if decode { v.wrapping_add(st.win) } else { v };
-            let out = if decode { win } else { win.wrapping_sub(st.win) };
+            let out = if decode {
+                win
+            } else {
+                win.wrapping_sub(st.win)
+            };
             d[o + 10..o + 12].copy_from_slice(&out.to_be_bytes());
             st.win = win;
         }
@@ -210,7 +230,10 @@ impl DeltaCtx {
         }
         if let Some((so, n)) = tcp.sack {
             let len = d.len();
-            for l in (0..n as usize).map(|i| so + 8 * i).take_while(|&l| l + 8 <= len) {
+            for l in (0..n as usize)
+                .map(|i| so + 8 * i)
+                .take_while(|&l| l + 8 <= len)
+            {
                 let left = code32(d, l, st.ack, decode);
                 code32(d, l + 4, left, decode);
             }
@@ -223,7 +246,9 @@ impl DeltaCtx {
 /// Apply after `DeltaCtx::encode`; the decoder needs the flow key (see
 /// `addr_decode`).
 pub fn addr_encode(d: &mut [u8], dis: &Dissection) {
-    let (Some(key), Some(o)) = (dis.key, dis.addr_off) else { return };
+    let (Some(key), Some(o)) = (dis.key, dis.addr_off) else {
+        return;
+    };
     let w = if key.v6 { 16 } else { 4 };
     if o + 2 * w > d.len() {
         return;
@@ -238,7 +263,9 @@ pub fn addr_encode(d: &mut [u8], dis: &Dissection) {
 /// Undo `addr_encode` for a packet of the flow with key `key`, and complete
 /// the dissection of the transformed packet with the real key and direction.
 pub fn addr_decode(d: &mut [u8], dis: &mut Dissection, key: Option<FlowKey>) -> Result<()> {
-    let (Some(k), Some(o)) = (dis.key, dis.addr_off) else { return Ok(()) };
+    let (Some(k), Some(o)) = (dis.key, dis.addr_off) else {
+        return Ok(());
+    };
     let Some(key) = key.filter(|key| key.v6 == k.v6 && key.proto == k.proto) else {
         anyhow::bail!("corrupt packet: flow does not match its flow id");
     };
@@ -248,7 +275,11 @@ pub fn addr_decode(d: &mut [u8], dis: &mut Dissection, key: Option<FlowKey>) -> 
     }
     let dir = d[o];
     ensure!(dir <= 1, "corrupt packet direction");
-    let ((src, sp), (dst, dp)) = if dir == 0 { ((key.a, key.pa), (key.b, key.pb)) } else { ((key.b, key.pb), (key.a, key.pa)) };
+    let ((src, sp), (dst, dp)) = if dir == 0 {
+        ((key.a, key.pa), (key.b, key.pb))
+    } else {
+        ((key.b, key.pb), (key.a, key.pa))
+    };
     d[o..o + w].copy_from_slice(&src[..w]);
     d[o + w..o + 2 * w].copy_from_slice(&dst[..w]);
     if let Some(p) = dis.port_off.filter(|&p| p + 4 <= d.len()) {
@@ -332,11 +363,20 @@ type Candidates<const N: usize> = Option<(usize, [u32; N])>;
 /// Candidate values for the IPv4 header checksum and the L4 checksum, computed
 /// from everything except the checksum fields themselves.
 fn checksum_candidates(d: &[u8], dis: &Dissection) -> (Candidates<1>, Candidates<2>) {
-    let ip = dis.ip4_hdr.clone().map(|ip| (ip.start + 10, [fold(sum_without(0, d, ip.start, ip.start + 10, ip.end)) as u32]));
+    let ip = dis.ip4_hdr.clone().map(|ip| {
+        (
+            ip.start + 10,
+            [fold(sum_without(0, d, ip.start, ip.start + 10, ip.end)) as u32],
+        )
+    });
     let l4 = match (dis.l4_csum, dis.key) {
         (Some(l4), Some(key)) => {
             let w = if key.v6 { 16 } else { 4 };
-            let (src, dst) = if dis.dir == 0 { (&key.a, &key.b) } else { (&key.b, &key.a) };
+            let (src, dst) = if dis.dir == 0 {
+                (&key.a, &key.b)
+            } else {
+                (&key.b, &key.a)
+            };
             let len = (l4.end - l4.start) as u64;
             let mut pseudo = ones_sum(ones_sum(0, &src[..w]), &dst[..w]);
             pseudo += key.proto as u64 + (len >> 16) + (len & 0xffff);
@@ -384,11 +424,20 @@ mod tests {
 
     #[test]
     fn rank_code_is_a_bijection_on_u16() {
-        for cands in [vec![0u32, 1], vec![5, 5], vec![65535, 0], vec![1000, 7], vec![42]] {
+        for cands in [
+            vec![0u32, 1],
+            vec![5, 5],
+            vec![65535, 0],
+            vec![1000, 7],
+            vec![42],
+        ] {
             let mut seen = vec![false; 65536];
             for v in 0..=u16::MAX as u32 {
                 let x = rank_encode(v, &cands);
-                assert!(x <= u16::MAX as u32 && !seen[x as usize], "collision or overflow for {cands:?}");
+                assert!(
+                    x <= u16::MAX as u32 && !seen[x as usize],
+                    "collision or overflow for {cands:?}"
+                );
                 seen[x as usize] = true;
                 assert_eq!(rank_decode(x, &cands), v);
             }
@@ -398,10 +447,20 @@ mod tests {
 
     #[test]
     fn rank_code_round_trips_on_u32() {
-        for cands in [vec![], vec![1460u32, 2920, 0, u32::MAX], vec![u32::MAX, u32::MAX - 1, 3], vec![7, 7, 7]] {
+        for cands in [
+            vec![],
+            vec![1460u32, 2920, 0, u32::MAX],
+            vec![u32::MAX, u32::MAX - 1, 3],
+            vec![7, 7, 7],
+        ] {
             // Values around every candidate, zero and the top of the range.
             let near = |c: u32| (0..8u32).flat_map(move |k| [c.wrapping_add(k), c.wrapping_sub(k)]);
-            let vals: Vec<u32> = cands.iter().copied().chain([0, u32::MAX, 1 << 31]).flat_map(near).collect();
+            let vals: Vec<u32> = cands
+                .iter()
+                .copied()
+                .chain([0, u32::MAX, 1 << 31])
+                .flat_map(near)
+                .collect();
             let mut codes = std::collections::HashMap::new();
             for &v in &vals {
                 let x = rank_encode(v, &cands);

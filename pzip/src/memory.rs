@@ -22,7 +22,12 @@ pub fn cap(user: Option<usize>) -> usize {
     let sys = available().map(|a| a / 100 * MARGIN_PERCENT);
     match (user, sys) {
         (Some(u), Some(s)) if u > s => {
-            eprintln!("note: -M {} is more than the memory available ({} usable); using {}", mib(u), mib(s), mib(s));
+            eprintln!(
+                "note: -M {} is more than the memory available ({} usable); using {}",
+                mib(u),
+                mib(s),
+                mib(s)
+            );
             s
         }
         (Some(u), _) => u,
@@ -57,7 +62,14 @@ fn available() -> Option<usize> {
 #[cfg(target_os = "linux")]
 fn linux_available() -> Option<usize> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse::<usize>().ok()?;
+    let kb = meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))?
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse::<usize>()
+        .ok()?;
     let mut avail = kb * 1024;
     // cgroup v2: "0::/path"; a limit anywhere up the tree applies.
     if let Ok(cg) = std::fs::read_to_string("/proc/self/cgroup")
@@ -66,7 +78,11 @@ fn linux_available() -> Option<usize> {
         let root = Path::new("/sys/fs/cgroup");
         let mut dir = root.join(rel.trim_start_matches('/'));
         while dir.starts_with(root) {
-            let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok().and_then(|v| v.trim().parse::<usize>().ok());
+            let read = |f: &str| {
+                std::fs::read_to_string(dir.join(f))
+                    .ok()
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+            };
             if let (Some(max), Some(cur)) = (read("memory.max"), read("memory.current")) {
                 // memory.current counts the page cache, which the kernel
                 // reclaims before the limit bites: subtract the inactive part
@@ -74,7 +90,14 @@ fn linux_available() -> Option<usize> {
                 // warm cache shrinks the bound to a fraction of the room.
                 let inactive_file = std::fs::read_to_string(dir.join("memory.stat"))
                     .ok()
-                    .and_then(|s| s.lines().find_map(|l| l.strip_prefix("inactive_file ")?.trim().parse::<usize>().ok()))
+                    .and_then(|s| {
+                        s.lines().find_map(|l| {
+                            l.strip_prefix("inactive_file ")?
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                        })
+                    })
                     .unwrap_or(0);
                 avail = avail.min(max.saturating_sub(cur.saturating_sub(inactive_file)));
             }
@@ -91,14 +114,26 @@ fn macos_physical() -> Option<usize> {
     let mut v: u64 = 0;
     let mut len = std::mem::size_of::<u64>();
     // SAFETY: a fixed-size integer out-parameter for a known sysctl name.
-    let r = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), &mut v as *mut u64 as *mut libc::c_void, &mut len, std::ptr::null_mut(), 0) };
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            &mut v as *mut u64 as *mut libc::c_void,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     (r == 0).then_some(v as usize)
 }
 
 /// Memory of one block job: the coder's state and about four times the
 /// block's streams.
 fn block_job(opts: &Options, input: usize) -> usize {
-    let block = if opts.strategy.block_size == 0 { input } else { opts.strategy.block_size.min(input.max(1)) };
+    let block = if opts.strategy.block_size == 0 {
+        input
+    } else {
+        opts.strategy.block_size.min(input.max(1))
+    };
     let coder = |c: Coder| compress_memory(c.codec, c.level, block);
     coder(opts.header).max(coder(opts.payload)) + 4 * block
 }
@@ -120,7 +155,12 @@ pub fn compress_threads(input: usize, opts: &Options, cap: usize) -> Option<usiz
 /// `None` if not even one does.
 pub fn decompress_threads(ar: &Archive, threads: usize, cap: usize, extra: usize) -> Option<usize> {
     let fixed = BASE_MEM + extra + ar.decode_fixed();
-    let job = 3 * ar.blocks.iter().map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>()).max().unwrap_or(0);
+    let job = 3 * ar
+        .blocks
+        .iter()
+        .map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>())
+        .max()
+        .unwrap_or(0);
     let room = cap.checked_sub(fixed)?;
     (room >= job).then(|| (room / job.max(1)).clamp(1, threads.max(1)))
 }
@@ -135,5 +175,11 @@ pub fn merge_fits(raw: usize, opts: &Options, cap: usize) -> bool {
 /// The decompressed size of the archive at `path`, from its block table.
 pub fn raw_size(path: &Path) -> anyhow::Result<usize> {
     let ar = Archive::open_file(path)?;
-    Ok(ar.blocks.iter().flat_map(|b| &b.streams).map(|s| s.raw as usize).sum::<usize>() + ar.store.iter().map(|(_, s)| s.raw as usize).sum::<usize>())
+    Ok(ar
+        .blocks
+        .iter()
+        .flat_map(|b| &b.streams)
+        .map(|s| s.raw as usize)
+        .sum::<usize>()
+        + ar.store.iter().map(|(_, s)| s.raw as usize).sum::<usize>())
 }

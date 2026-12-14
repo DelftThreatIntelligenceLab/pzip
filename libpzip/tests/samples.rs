@@ -15,13 +15,25 @@ fn testdata_samples_roundtrip_and_filter() {
         }
         let raw = std::fs::read(&path).unwrap();
         let pcap = PcapFile::parse(&raw).unwrap();
-        let c = compress(&pcap, &Options { threads: 2, ..Default::default() }.with_coder(Coder::zstd(6))).unwrap();
+        let c = compress(
+            &pcap,
+            &Options {
+                threads: 2,
+                ..Default::default()
+            }
+            .with_coder(Coder::zstd(6)),
+        )
+        .unwrap();
         assert!(c.len() < raw.len(), "{}: no compression", path.display());
         let ar = Archive::open(&c).unwrap();
         assert_eq!(ar.decompress(None, 2).unwrap().0, raw, "{}", path.display());
 
         let e = Expr::parse("port 443 or proto udp").unwrap();
-        assert!(ar.decompress(Some(&e), 2).unwrap().0 == filter_reference(&pcap, &e), "{}: filter", path.display());
+        assert!(
+            ar.decompress(Some(&e), 2).unwrap().0 == filter_reference(&pcap, &e),
+            "{}: filter",
+            path.display()
+        );
         n += 1;
     }
     assert!(n >= 5, "expected the synthetic samples in testdata/");

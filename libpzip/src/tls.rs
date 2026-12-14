@@ -35,7 +35,10 @@ type DirInfo = (Vec<Seg>, Vec<(u64, u64)>, bool);
 const MAX_RECORD: usize = (1 << 14) + 2048;
 
 fn is_record_header(b: &[u8]) -> bool {
-    b.len() >= 5 && (20..=24).contains(&b[0]) && b[1] == 3 && (b[3] as usize) << 8 | b[4] as usize <= MAX_RECORD
+    b.len() >= 5
+        && (20..=24).contains(&b[0])
+        && b[1] == 3
+        && (b[3] as usize) << 8 | b[4] as usize <= MAX_RECORD
 }
 
 /// Reassemble the in-order prefix of a direction (stops at the first gap).
@@ -78,7 +81,9 @@ pub fn strip_tls(pcap: &mut PcapFile) -> TlsStats {
     let mut syn_seq: HashMap<DirKey, u32> = HashMap::new();
     for (idx, p) in pcap.packets.iter().enumerate() {
         let d = dissect(lt, &p.data);
-        let (Some(key), Some(tcp)) = (d.key, d.tcp) else { continue };
+        let (Some(key), Some(tcp)) = (d.key, d.tcp) else {
+            continue;
+        };
         let seq = u32::from_be_bytes(p.data[tcp.seq_off..tcp.seq_off + 4].try_into().unwrap());
         let syn = tcp.flags & 0x02 != 0;
         if syn {
@@ -86,7 +91,12 @@ pub fn strip_tls(pcap: &mut PcapFile) -> TlsStats {
         }
         if !d.payload.is_empty() {
             let pseq = seq.wrapping_add(syn as u32);
-            dirs.entry((key, d.dir)).or_default().push((idx, pseq, d.payload.start, d.payload.len()));
+            dirs.entry((key, d.dir)).or_default().push((
+                idx,
+                pseq,
+                d.payload.start,
+                d.payload.len(),
+            ));
         }
     }
 
@@ -99,7 +109,12 @@ pub fn strip_tls(pcap: &mut PcapFile) -> TlsStats {
             .filter_map(|(idx, seq, start, len)| {
                 let rel = seq.wrapping_sub(base);
                 // Data before the stream start (wrapped "negative" offsets) is ignored.
-                (rel < 1 << 31).then_some(Seg { idx, rel: rel as u64, start, len })
+                (rel < 1 << 31).then_some(Seg {
+                    idx,
+                    rel: rel as u64,
+                    start,
+                    len,
+                })
             })
             .collect();
         segs.sort_by_key(|s| s.rel);
@@ -110,7 +125,11 @@ pub fn strip_tls(pcap: &mut PcapFile) -> TlsStats {
 
     let mut stats = TlsStats::default();
     let tls_flows: Vec<FlowKey> = {
-        let mut v: Vec<FlowKey> = per_dir.iter().filter(|(_, (_, _, hs))| *hs).map(|((k, _), _)| *k).collect();
+        let mut v: Vec<FlowKey> = per_dir
+            .iter()
+            .filter(|(_, (_, _, hs))| *hs)
+            .map(|((k, _), _)| *k)
+            .collect();
         v.sort();
         v.dedup();
         v
@@ -119,7 +138,9 @@ pub fn strip_tls(pcap: &mut PcapFile) -> TlsStats {
 
     for key in tls_flows {
         for dir in 0..2 {
-            let Some((segs, ranges, _)) = per_dir.get(&(key, dir)) else { continue };
+            let Some((segs, ranges, _)) = per_dir.get(&(key, dir)) else {
+                continue;
+            };
             for s in segs {
                 let (lo, hi) = (s.rel, s.rel + s.len as u64);
                 let first = ranges.partition_point(|&(_, e)| e <= lo);

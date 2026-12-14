@@ -4,18 +4,25 @@ mod bench;
 
 mod memory;
 
+use crate::bench::{BenchArgs, fmt_size};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use libpzip::archive::{self, Archive, Coder, F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, F_TS_SPLIT, G_CHUNKS, G_FIDS, G_INDEX, Options, PacketOrder, Side};
-use crate::bench::{BenchArgs, fmt_size};
+use libpzip::archive::{
+    self, Archive, Coder, F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, F_TS_SPLIT, G_CHUNKS, G_FIDS,
+    G_INDEX, Options, PacketOrder, Side,
+};
+use libpzip::bounded::{self, Bounds, Part};
 use libpzip::codec::{Codec, Trace, default_threads};
 use libpzip::filter::{Expr, Match, format_time};
-use libpzip::bounded::{self, Bounds, Part};
 use libpzip::pcap::{Capture, PcapFile, PcapView};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "pzip", version, about = "Flow-aware pcap compression on top of zstd and xz")]
+#[command(
+    name = "pzip",
+    version,
+    about = "Flow-aware pcap compression on top of zstd and xz"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -196,7 +203,11 @@ impl CompressArgs {
         for side in [Side::Header, Side::Payload] {
             let base = opts.coder(side);
             let codec = self.codec.map_or(base.codec, Codec::from);
-            let level = self.level.unwrap_or(if codec == base.codec { base.level } else { codec.default_level() });
+            let level = self.level.unwrap_or(if codec == base.codec {
+                base.level
+            } else {
+                codec.default_level()
+            });
             if level > codec.max_level() || (codec == Codec::Zstd && level == 0) {
                 bail!("level {level} is out of range for {codec:?}");
             }
@@ -206,8 +217,13 @@ impl CompressArgs {
                 Side::Payload => opts.payload = c,
             }
         }
-        if self.level.is_some_and(|l| l > 6) && (opts.header.codec == Codec::Xz || opts.payload.codec == Codec::Xz) {
-            eprintln!("note: xz -{} gives the same output as -6: pzip sizes the dictionary to each stream", self.level.unwrap());
+        if self.level.is_some_and(|l| l > 6)
+            && (opts.header.codec == Codec::Xz || opts.payload.codec == Codec::Xz)
+        {
+            eprintln!(
+                "note: xz -{} gives the same output as -6: pzip sizes the dictionary to each stream",
+                self.level.unwrap()
+            );
         }
         if let Some(o) = self.order {
             opts.strategy.order = o.into();
@@ -290,7 +306,9 @@ fn parse_size(s: &str) -> Result<usize, String> {
         Some('G') => (&s[..s.len() - 1], 1 << 30),
         _ => (s, 1),
     };
-    num.parse::<usize>().map(|n| n * mult).map_err(|e| format!("invalid size '{s}': {e}"))
+    num.parse::<usize>()
+        .map(|n| n * mult)
+        .map_err(|e| format!("invalid size '{s}': {e}"))
 }
 
 /// `<path>.pz`
@@ -303,8 +321,16 @@ fn with_pz(path: &Path) -> PathBuf {
 /// Whether the file starts with a pcap magic number (either byte order, µs or ns).
 fn is_pcap(path: &Path) -> bool {
     let mut magic = [0u8; 4];
-    std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok()
-        && matches!(magic, [0xa1, 0xb2, 0xc3, 0xd4] | [0xd4, 0xc3, 0xb2, 0xa1] | [0xa1, 0xb2, 0x3c, 0x4d] | [0x4d, 0x3c, 0xb2, 0xa1])
+    std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+        .is_ok()
+        && matches!(
+            magic,
+            [0xa1, 0xb2, 0xc3, 0xd4]
+                | [0xd4, 0xc3, 0xb2, 0xa1]
+                | [0xa1, 0xb2, 0x3c, 0x4d]
+                | [0x4d, 0x3c, 0xb2, 0xa1]
+        )
 }
 
 struct Compressed {
@@ -318,13 +344,31 @@ struct Compressed {
 /// archive is decompressed and compared with the original before the
 /// original is deleted. Peak memory stays under `cap`: in memory if the
 /// capture fits, with on-disk sorts otherwise.
-fn compress_file(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, rm: bool, cap: usize) -> Result<Compressed> {
-    let size = std::fs::metadata(input).with_context(|| format!("reading {}", input.display()))?.len() as usize;
+fn compress_file(
+    input: &Path,
+    out: &Path,
+    opts: &Options,
+    args: &CompressArgs,
+    rm: bool,
+    cap: usize,
+) -> Result<Compressed> {
+    let size = std::fs::metadata(input)
+        .with_context(|| format!("reading {}", input.display()))?
+        .len() as usize;
     let Some(threads) = memory::compress_threads(size, opts, cap) else {
-        ensure!(!args.strip_tls, "{}: --strip-tls rewrites the capture in memory, which needs more than the memory bound of {} for this capture", input.display(), memory::mib(cap));
+        ensure!(
+            !args.strip_tls,
+            "{}: --strip-tls rewrites the capture in memory, which needs more than the memory bound of {} for this capture",
+            input.display(),
+            memory::mib(cap)
+        );
         return compress_file_bounded(input, out, opts, args, rm, cap);
     };
-    let opts = &Options { threads, memory_limit: cap, ..opts.clone() };
+    let opts = &Options {
+        threads,
+        memory_limit: cap,
+        ..opts.clone()
+    };
     let trace = Trace::new();
     // The capture is mapped, not read: packets are compressed straight from
     // the page cache. --strip-tls rewrites packets, so it works on a copy.
@@ -334,7 +378,8 @@ fn compress_file(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, 
     let mut tmp = out.as_os_str().to_owned();
     tmp.push(".partial");
     let tmp = PathBuf::from(tmp);
-    let file = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let file =
+        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
     let (size, packets) = if args.strip_tls {
         let mut pcap = PcapFile::parse(&raw).with_context(|| input.display().to_string())?;
@@ -346,14 +391,20 @@ fn compress_file(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, 
             s.packets_truncated,
             s.bytes_removed
         );
-        (archive::compress_to(&pcap, opts, &mut w)?, pcap.packets.len())
+        (
+            archive::compress_to(&pcap, opts, &mut w)?,
+            pcap.packets.len(),
+        )
     } else {
         let pcap = PcapView::parse(&raw).with_context(|| input.display().to_string())?;
         trace.phase("index pcap");
         (archive::compress_to(&pcap, opts, &mut w)?, pcap.len())
     };
-    w.into_inner().map_err(|e| e.into_error()).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, out).with_context(|| format!("renaming {} to {}", tmp.display(), out.display()))?;
+    w.into_inner()
+        .map_err(|e| e.into_error())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, out)
+        .with_context(|| format!("renaming {} to {}", tmp.display(), out.display()))?;
     trace.phase("write file");
     if rm {
         let data = archive::map_file(out)?;
@@ -362,15 +413,28 @@ fn compress_file(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, 
             Some(threads) => ar.verify(&raw, threads)?,
             None => {
                 drop(ar);
-                bounded::verify_file(out, input, &Bounds::new(cap, tmp_parent(&args.tmp_dir, out)), opts.threads)?
+                bounded::verify_file(
+                    out,
+                    input,
+                    &Bounds::new(cap, tmp_parent(&args.tmp_dir, out)),
+                    opts.threads,
+                )?
             }
         };
-        ensure!(same, "{}: archive does not decompress to the original; original kept", input.display());
+        ensure!(
+            same,
+            "{}: archive does not decompress to the original; original kept",
+            input.display()
+        );
         drop(raw);
         std::fs::remove_file(input).with_context(|| format!("removing {}", input.display()))?;
         trace.phase("verify");
     }
-    Ok(Compressed { raw: raw_len, out: size as usize, packets })
+    Ok(Compressed {
+        raw: raw_len,
+        out: size as usize,
+        packets,
+    })
 }
 
 /// The directory for temporary files: `--tmp-dir`, or the one `out` is in.
@@ -382,13 +446,23 @@ fn tmp_parent(tmp_dir: &Option<PathBuf>, out: &Path) -> PathBuf {
 }
 
 /// `compress_file` for a capture that does not fit in memory: on-disk sorts.
-fn compress_file_bounded(input: &Path, out: &Path, opts: &Options, args: &CompressArgs, rm: bool, limit: usize) -> Result<Compressed> {
+fn compress_file_bounded(
+    input: &Path,
+    out: &Path,
+    opts: &Options,
+    args: &CompressArgs,
+    rm: bool,
+    limit: usize,
+) -> Result<Compressed> {
     let bounds = Bounds::new(limit, tmp_parent(&args.tmp_dir, out));
-    let raw_len = std::fs::metadata(input).with_context(|| format!("reading {}", input.display()))?.len() as usize;
+    let raw_len = std::fs::metadata(input)
+        .with_context(|| format!("reading {}", input.display()))?
+        .len() as usize;
     let mut tmp = out.as_os_str().to_owned();
     tmp.push(".partial");
     let tmp = PathBuf::from(tmp);
-    let file = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let file =
+        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
     let report = match bounded::compress_file(input, opts, &bounds, &mut w) {
         Ok(r) => r,
@@ -398,24 +472,43 @@ fn compress_file_bounded(input: &Path, out: &Path, opts: &Options, args: &Compre
             return Err(e.context(input.display().to_string()));
         }
     };
-    w.into_inner().map_err(|e| e.into_error()).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, out).with_context(|| format!("renaming {} to {}", tmp.display(), out.display()))?;
+    w.into_inner()
+        .map_err(|e| e.into_error())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, out)
+        .with_context(|| format!("renaming {} to {}", tmp.display(), out.display()))?;
     for d in &report.differs {
         eprintln!("note: {}: {d}", input.display());
     }
     if rm {
         let same = bounded::verify_file(out, input, &bounds, opts.threads)?;
-        ensure!(same, "{}: archive does not decompress to the original; original kept", input.display());
+        ensure!(
+            same,
+            "{}: archive does not decompress to the original; original kept",
+            input.display()
+        );
         std::fs::remove_file(input).with_context(|| format!("removing {}", input.display()))?;
     }
-    Ok(Compressed { raw: raw_len, out: report.size as usize, packets: report.packets })
+    Ok(Compressed {
+        raw: raw_len,
+        out: report.size as usize,
+        packets: report.packets,
+    })
 }
 
 /// Compress every pcap below `root`: next to the original, or with `out_dir`
 /// at the same relative path below it. Existing archives are skipped unless
 /// `force`. Failures are reported and the walk goes on; the result is an
 /// error if any file failed.
-fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &CompressArgs, rm: bool, force: bool, cap: usize) -> Result<()> {
+fn compress_tree(
+    root: &Path,
+    out_dir: Option<&Path>,
+    opts: &Options,
+    args: &CompressArgs,
+    rm: bool,
+    force: bool,
+    cap: usize,
+) -> Result<()> {
     // Collect first, so archives written during the walk are never visited.
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let mut entries = std::fs::read_dir(dir)
@@ -435,7 +528,11 @@ fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &Com
         Ok(())
     }
     if let Some(o) = out_dir {
-        ensure!(!o.is_file(), "{} is a file; with a directory as input, -o must be a directory", o.display());
+        ensure!(
+            !o.is_file(),
+            "{} is a file; with a directory as input, -o must be a directory",
+            o.display()
+        );
     }
     let mut files = Vec::new();
     walk(root, &mut files)?;
@@ -443,7 +540,10 @@ fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &Com
     let mut archives = 0usize;
     let (mut raw_total, mut out_total) = (0usize, 0usize);
     for input in files {
-        if input.extension().is_some_and(|e| e == "pz" || e == "partial") {
+        if input
+            .extension()
+            .is_some_and(|e| e == "pz" || e == "partial")
+        {
             archives += 1;
             continue;
         }
@@ -454,16 +554,27 @@ fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &Com
         let rel = input.strip_prefix(root).expect("walked below root");
         let out = with_pz(&out_dir.map_or_else(|| input.clone(), |o| o.join(rel)));
         if out.exists() && !force {
-            eprintln!("skipped {}: {} exists (--force overwrites)", input.display(), out.display());
+            eprintln!(
+                "skipped {}: {} exists (--force overwrites)",
+                input.display(),
+                out.display()
+            );
             skipped += 1;
             continue;
         }
         if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
         }
         match compress_file(&input, &out, opts, args, rm, cap) {
             Ok(r) => {
-                println!("{}\t{} -> {} bytes\t{:.2}x", out.display(), r.raw, r.out, r.raw as f64 / r.out as f64);
+                println!(
+                    "{}\t{} -> {} bytes\t{:.2}x",
+                    out.display(),
+                    r.raw,
+                    r.out,
+                    r.raw as f64 / r.out as f64
+                );
                 done += 1;
                 raw_total += r.raw;
                 out_total += r.out;
@@ -476,7 +587,12 @@ fn compress_tree(root: &Path, out_dir: Option<&Path>, opts: &Options, args: &Com
         }
     }
     let sizes = if done > 0 {
-        format!(" ({} -> {}, {:.2}x)", fmt_size(raw_total as u64), fmt_size(out_total as u64), raw_total as f64 / out_total as f64)
+        format!(
+            " ({} -> {}, {:.2}x)",
+            fmt_size(raw_total as u64),
+            fmt_size(out_total as u64),
+            raw_total as f64 / out_total as f64
+        )
     } else {
         String::new()
     };
@@ -514,7 +630,13 @@ fn main() -> Result<()> {
         libc::mallopt(libc::M_TRIM_THRESHOLD, 128 << 10);
     }
     match Cli::parse().cmd {
-        Cmd::Compress { input, output, keep, force, args } => {
+        Cmd::Compress {
+            input,
+            output,
+            keep,
+            force,
+            args,
+        } => {
             if args.strip_tls && !keep {
                 eprintln!("note: keeping the originals: --strip-tls is lossy");
             }
@@ -538,14 +660,29 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::Merge { inputs, output, append, args } => {
+        Cmd::Merge {
+            inputs,
+            output,
+            append,
+            args,
+        } => {
             let opts = args.options()?;
             let cap = memory::cap(args.memory);
-            let total: u64 = inputs.iter().map(|p| std::fs::metadata(p).map(|m| m.len())).sum::<std::io::Result<u64>>()?;
-            let raw = inputs.iter().map(|p| memory::raw_size(p).with_context(|| p.display().to_string())).sum::<Result<usize>>()?;
+            let total: u64 = inputs
+                .iter()
+                .map(|p| std::fs::metadata(p).map(|m| m.len()))
+                .sum::<std::io::Result<u64>>()?;
+            let raw = inputs
+                .iter()
+                .map(|p| memory::raw_size(p).with_context(|| p.display().to_string()))
+                .sum::<Result<usize>>()?;
             if memory::merge_fits(raw, &opts, cap) {
                 let data = inputs.iter().map(|p| read(p)).collect::<Result<Vec<_>>>()?;
-                let archives = data.iter().zip(&inputs).map(|(d, p)| Archive::open(d).with_context(|| p.display().to_string())).collect::<Result<Vec<_>>>()?;
+                let archives = data
+                    .iter()
+                    .zip(&inputs)
+                    .map(|(d, p)| Archive::open(d).with_context(|| p.display().to_string()))
+                    .collect::<Result<Vec<_>>>()?;
                 let (out, packets) = archive::merge(&archives, append, &opts)?;
                 write(&output, &out)?;
                 eprintln!(
@@ -553,16 +690,25 @@ fn main() -> Result<()> {
                     inputs.len(),
                     output.display(),
                     out.len(),
-                    if append { ", appended" } else { ", in timestamp order" }
+                    if append {
+                        ", appended"
+                    } else {
+                        ", in timestamp order"
+                    }
                 );
             } else {
                 let bounds = Bounds::new(cap, tmp_parent(&args.tmp_dir, &output));
                 let mut tmp = output.as_os_str().to_owned();
                 tmp.push(".partial");
                 let tmp = PathBuf::from(tmp);
-                let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+                let mut w = std::io::BufWriter::with_capacity(
+                    1 << 20,
+                    std::fs::File::create(&tmp)
+                        .with_context(|| format!("creating {}", tmp.display()))?,
+                );
                 let r = bounded::merge_files(&inputs, append, &opts, &bounds, &mut w);
-                let r = r.and_then(|r| Ok(w.into_inner().map(|_| r).map_err(|e| e.into_error())?));
+                let r =
+                    r.and_then(|r| Ok(w.into_inner().map(|_| r).map_err(|e| e.into_error())?));
                 if r.is_err() {
                     let _ = std::fs::remove_file(&tmp);
                 }
@@ -570,18 +716,31 @@ fn main() -> Result<()> {
                 for d in &r.differs {
                     eprintln!("note: {}: {d}", output.display());
                 }
-                std::fs::rename(&tmp, &output).with_context(|| format!("renaming {} to {}", tmp.display(), output.display()))?;
+                std::fs::rename(&tmp, &output).with_context(|| {
+                    format!("renaming {} to {}", tmp.display(), output.display())
+                })?;
                 eprintln!(
                     "{} archives ({total} bytes) -> {}: {} bytes, {} packets{}",
                     inputs.len(),
                     output.display(),
                     r.size,
                     r.packets,
-                    if append { ", appended" } else { ", in timestamp order" }
+                    if append {
+                        ", appended"
+                    } else {
+                        ", in timestamp order"
+                    }
                 );
             }
         }
-        Cmd::Decompress { input, output, filter, threads, memory, tmp_dir } => {
+        Cmd::Decompress {
+            input,
+            output,
+            filter,
+            threads,
+            memory,
+            tmp_dir,
+        } => {
             let trace = Trace::new();
             let expr = filter.as_deref().map(Expr::parse).transpose()?;
             let path = output.unwrap_or_else(|| match input.extension() {
@@ -597,7 +756,8 @@ fn main() -> Result<()> {
             let data = archive::map_file(&input)?;
             let ar = Archive::open(&data)?;
             trace.phase("map file");
-            let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+            let file = std::fs::File::create(&path)
+                .with_context(|| format!("creating {}", path.display()))?;
             let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
             let res = match memory::decompress_threads(&ar, threads, cap, 0) {
                 Some(threads) => ar.decompress_to(expr.as_ref(), threads, &mut w),
@@ -630,27 +790,51 @@ fn main() -> Result<()> {
                 stats.compressed_read
             );
         }
-        Cmd::Info { input, flows, filter } => {
+        Cmd::Info {
+            input,
+            flows,
+            filter,
+        } => {
             let data = archive::map_file(&input)?;
             let ar = Archive::open(&data)?;
-            info(&ar, data.len(), flows || filter.is_some(), filter.as_deref())?;
+            info(
+                &ar,
+                data.len(),
+                flows || filter.is_some(),
+                filter.as_deref(),
+            )?;
         }
-        Cmd::Search { filter, output, threads, paths } => {
+        Cmd::Search {
+            filter,
+            output,
+            threads,
+            paths,
+        } => {
             use libpzip::search::Depth;
             let e = Expr::parse(&filter)?;
             let archives = libpzip::search::find_archives(&paths)?;
             // Paths only: archives are opened only when their summary cannot decide.
-            let depth = if output.is_some() { Depth::Packets } else { Depth::Exact };
+            let depth = if output.is_some() {
+                Depth::Packets
+            } else {
+                Depth::Exact
+            };
             let (mut parts, mut hits, mut packets) = (Vec::new(), 0usize, 0usize);
-            let stats = libpzip::search::search(&archives, &e, depth, threads.unwrap_or_else(default_threads), |hit| {
-                println!("{}", hit.path.display());
-                hits += 1;
-                if let Some((s, pcap)) = hit.packets {
-                    packets += s.packets_out;
-                    parts.push(pcap);
-                }
-                Ok(())
-            })?;
+            let stats = libpzip::search::search(
+                &archives,
+                &e,
+                depth,
+                threads.unwrap_or_else(default_threads),
+                |hit| {
+                    println!("{}", hit.path.display());
+                    hits += 1;
+                    if let Some((s, pcap)) = hit.packets {
+                        packets += s.packets_out;
+                        parts.push(pcap);
+                    }
+                    Ok(())
+                },
+            )?;
             for (p, err) in &stats.errors {
                 eprintln!("warning: skipped {}: {err:#}", p.display());
             }
@@ -659,25 +843,57 @@ fn main() -> Result<()> {
                 stats.archives,
                 stats.ruled_out + stats.ruled_in,
                 stats.opened,
-                if stats.errors.is_empty() { String::new() } else { format!(", {} unreadable", stats.errors.len()) }
+                if stats.errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} unreadable", stats.errors.len())
+                }
             );
             if let Some(out) = output
                 && !parts.is_empty()
             {
                 let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
                 write(&out, &libpzip::pcap::merge_by_time(&refs)?)?;
-                eprintln!("wrote {} ({packets} packets from {hits} archives)", out.display());
+                eprintln!(
+                    "wrote {} ({packets} packets from {hits} archives)",
+                    out.display()
+                );
             }
             if hits == 0 {
                 std::process::exit(1);
             }
         }
-        Cmd::Bench { inputs, runs, codec, variants, threads, block_sizes, filter, out } => {
-            bench::run(&BenchArgs { inputs, runs, codecs: codec, threads, block_sizes, variants, filters: filter, out_dir: out })?;
+        Cmd::Bench {
+            inputs,
+            runs,
+            codec,
+            variants,
+            threads,
+            block_sizes,
+            filter,
+            out,
+        } => {
+            bench::run(&BenchArgs {
+                inputs,
+                runs,
+                codecs: codec,
+                threads,
+                block_sizes,
+                variants,
+                filters: filter,
+                out_dir: out,
+            })?;
         }
-        Cmd::Explain { input, output, order } => {
+        Cmd::Explain {
+            input,
+            output,
+            order,
+        } => {
             let pcap = PcapFile::parse(&read(&input)?)?;
-            write(&output, &libpzip::explain::to_bytes(&libpzip::explain::explain(&pcap, order.into())))?;
+            write(
+                &output,
+                &libpzip::explain::to_bytes(&libpzip::explain::explain(&pcap, order.into())),
+            )?;
         }
     }
     Ok(())
@@ -685,19 +901,55 @@ fn main() -> Result<()> {
 
 fn info(ar: &Archive, total: usize, list: bool, filter: Option<&str>) -> Result<()> {
     let flag = |f, s: &'static str| if ar.has(f) { Some(s) } else { None };
-    let mut features: Vec<&str> = vec![if ar.has(F_SERVICE_ORDER) { "service order" } else { "flow order" }];
-    features.extend([flag(F_DEDUP, "dedup"), flag(F_TS_SPLIT, "split timestamps"), flag(F_TLS_STRIPPED, "tls-stripped (lossy)")].into_iter().flatten());
-    println!("archive:   {total} bytes, {} packets, {} flows, {} blocks (format v{})", ar.npackets, ar.nflows, ar.blocks.len(), archive::VERSION);
-    println!("pcap:      linktype {}, {} timestamps", ar.format.linktype, if ar.format.nanos { "ns" } else { "µs" });
+    let mut features: Vec<&str> = vec![if ar.has(F_SERVICE_ORDER) {
+        "service order"
+    } else {
+        "flow order"
+    }];
+    features.extend(
+        [
+            flag(F_DEDUP, "dedup"),
+            flag(F_TS_SPLIT, "split timestamps"),
+            flag(F_TLS_STRIPPED, "tls-stripped (lossy)"),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    println!(
+        "archive:   {total} bytes, {} packets, {} flows, {} blocks (format v{})",
+        ar.npackets,
+        ar.nflows,
+        ar.blocks.len(),
+        archive::VERSION
+    );
+    println!(
+        "pcap:      linktype {}, {} timestamps",
+        ar.format.linktype,
+        if ar.format.nanos { "ns" } else { "µs" }
+    );
     if ar.npackets > 0 {
-        println!("time:      {} .. {}", format_time(ar.summary.start_ns), format_time(ar.summary.end_ns));
+        println!(
+            "time:      {} .. {}",
+            format_time(ar.summary.start_ns),
+            format_time(ar.summary.end_ns)
+        );
     }
     println!("features:  {}", features.join(", "));
-    println!("codecs:    {} for headers and the flow index, {} for payloads", ar.codec(Side::Header).name(), ar.codec(Side::Payload).name());
-    println!("{:<12} {:>12} {:>14} {:>8}", "section", "compressed", "uncompressed", "ratio");
+    println!(
+        "codecs:    {} for headers and the flow index, {} for payloads",
+        ar.codec(Side::Header).name(),
+        ar.codec(Side::Payload).name()
+    );
+    println!(
+        "{:<12} {:>12} {:>14} {:>8}",
+        "section", "compressed", "uncompressed", "ratio"
+    );
     let row = |name: &str, c: u64, r: u64| {
         if c > 0 || r > 0 {
-            println!("{name:<12} {c:>12} {r:>14} {:>7.2}x", r as f64 / c.max(1) as f64);
+            println!(
+                "{name:<12} {c:>12} {r:>14} {:>7.2}x",
+                r as f64 / c.max(1) as f64
+            );
         }
     };
     for (name, g) in [("flow ids", G_FIDS), ("flow index", G_INDEX)] {
@@ -711,26 +963,51 @@ fn info(ar: &Archive, total: usize, list: bool, filter: Option<&str>) -> Result<
         names.push("dedup refs");
     }
     for (i, name) in names.iter().enumerate() {
-        let (c, r) = ar.blocks.iter().map(|b| b.streams[i]).fold((0, 0), |a, s| (a.0 + s.clen, a.1 + s.raw));
+        let (c, r) = ar
+            .blocks
+            .iter()
+            .map(|b| b.streams[i])
+            .fold((0, 0), |a, s| (a.0 + s.clen, a.1 + s.raw));
         row(name, c, r);
     }
     if ar.has(F_DEDUP) {
-        row("chunk table", ar.globals[G_CHUNKS].clen, ar.globals[G_CHUNKS].raw);
-        let (c, r) = ar.store.iter().fold((0, 0), |a, (_, s)| (a.0 + s.clen, a.1 + s.raw));
+        row(
+            "chunk table",
+            ar.globals[G_CHUNKS].clen,
+            ar.globals[G_CHUNKS].raw,
+        );
+        let (c, r) = ar
+            .store
+            .iter()
+            .fold((0, 0), |a, (_, s)| (a.0 + s.clen, a.1 + s.raw));
         row("dedup store", c, r);
     }
     row("directory", ar.dir_len as u64, ar.dir_len as u64);
     if ar.blocks.len() > 1 {
-        let raw: Vec<u64> = ar.blocks.iter().map(|b| b.streams.iter().map(|s| s.raw).sum()).collect();
-        println!("block sizes: {} .. {} raw", fmt_size(*raw.iter().min().unwrap()), fmt_size(*raw.iter().max().unwrap()));
+        let raw: Vec<u64> = ar
+            .blocks
+            .iter()
+            .map(|b| b.streams.iter().map(|s| s.raw).sum())
+            .collect();
+        println!(
+            "block sizes: {} .. {} raw",
+            fmt_size(*raw.iter().min().unwrap()),
+            fmt_size(*raw.iter().max().unwrap())
+        );
     }
     if list {
         let expr = filter.map(Expr::parse).transpose()?;
         let unit = ar.format.ts_unit();
-        println!("\n{:>6} {:>8} {:>12} {:>20} {:>20}  flow", "id", "packets", "bytes", "start", "end");
+        println!(
+            "\n{:>6} {:>8} {:>12} {:>20} {:>20}  flow",
+            "id", "packets", "bytes", "start", "end"
+        );
         for (i, f) in ar.flows()?.iter().enumerate() {
             // A flow is listed if any of its packets can match (`time` is per packet).
-            if expr.as_ref().is_some_and(|e| e.matches_flow(&f.info(unit)) == Match::None) {
+            if expr
+                .as_ref()
+                .is_some_and(|e| e.matches_flow(&f.info(unit)) == Match::None)
+            {
                 continue;
             }
             let key = match f.key {
