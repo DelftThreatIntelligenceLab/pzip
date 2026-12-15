@@ -1,0 +1,324 @@
+<title>Telescope compression benchmark</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
+<style>
+/* VOICE work: a lab benchmark report for colleagues
+   IDEA a figure page from the lab's own paper: finding as title, measured numbers, real charts
+   PICTURE ratio against compression speed, every codec placed by what it costs and what it saves
+   COLOUR porcelain ground, Delft blue for pzip, ochre for xz, teal for gzip, plum for the archive profile
+   TYPE Archivo 800 headlines + Archivo text, JetBrains Mono for tables of measurements
+   LAYOUT finding and figures across the top, scatter left with totals right, then sections in bands */
+:root{color-scheme:light;--bg:#f7f5f0;--raised:#ffffff;--sunk:#ece8de;--line:#d6d0c2;--line2:#8a8577;--ink:#14213d;--muted:#505a6e;--accent:#1d3f9e;--soft:#e2e8f6;--d1:#1d3f9e;--d2:#b86e0e;--d3:#2f7a74;--d4:#9b3f67;--g1:#8a8577;--g2:#c9c2b2;--signal:#a4500a;--ssoft:#f8ead8}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0e1526;--raised:#16203a;--sunk:#0a101d;--line:#2b3858;--line2:#6b7aa0;--ink:#eef1f7;--muted:#a8b1c6;--accent:#93acf2;--soft:#1c2b57;--d1:#93acf2;--d2:#f0a65c;--d3:#6fc7bd;--d4:#e38fb4;--g1:#6b7aa0;--g2:#3a4668;--signal:#f0a65c;--ssoft:#3a2512}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0e1526;--raised:#16203a;--sunk:#0a101d;--line:#2b3858;--line2:#6b7aa0;--ink:#eef1f7;--muted:#a8b1c6;--accent:#93acf2;--soft:#1c2b57;--d1:#93acf2;--d2:#f0a65c;--d3:#6fc7bd;--d4:#e38fb4;--g1:#6b7aa0;--g2:#3a4668;--signal:#f0a65c;--ssoft:#3a2512}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1200px;margin:0 auto}
+.alt{background:var(--sunk)}
+h1{font-weight:800;font-size:clamp(30px,4.2vw,46px);line-height:1.08;letter-spacing:-.025em;margin:6px 0 14px;max-width:24ch}
+h2{font-size:24px;line-height:1.25;letter-spacing:-.01em;margin:0 0 8px;font-weight:700;max-width:40ch}
+.label{font-size:13px;font-weight:600;color:var(--accent)}
+p{margin:0 0 12px;max-width:70ch}
+.muted{color:var(--muted)}
+.small{font-size:14px;line-height:1.45}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:13px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin:22px 0 0}
+.kpi{background:var(--raised);padding:16px 18px}
+.kpi b{display:block;font-size:clamp(26px,3vw,34px);font-weight:800;letter-spacing:-.02em;color:var(--accent);line-height:1.1;white-space:nowrap}
+.kpi span{font-size:14px;color:var(--muted);line-height:1.4;display:block;margin-top:4px}
+.grid2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:28px;align-items:stretch}
+@media(max-width:860px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--raised);border:1px solid var(--line);padding:20px}
+.key{border-top:4px solid var(--accent)}
+.fig{position:relative;min-height:380px}
+.fig.s{min-height:300px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+svg text{font-family:Archivo,sans-serif;font-size:13px;fill:var(--muted);paint-order:stroke;stroke:var(--raised);stroke-width:4px;stroke-linejoin:round}
+svg text.ink{fill:var(--ink);font-weight:600}
+.leg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--muted);margin:4px 0 10px}
+.leg i{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px;border-radius:2px}
+.bars .row{display:grid;grid-template-columns:9.5em minmax(0,1fr) 4.6em;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+.bars .row:last-child{border-bottom:0}
+.bars .track{height:14px}
+.bars .bar{height:14px;border-radius:0 4px 4px 0}
+.bars .v{font-family:"JetBrains Mono",monospace;font-size:13px;text-align:right;white-space:nowrap}
+.cmp{width:100%;border-collapse:collapse;font-size:14px}
+.cmp th{text-align:right;font-weight:600;color:var(--muted);padding:8px 6px;border-bottom:1px solid var(--line2)}
+.cmp th:first-child,.cmp td:first-child{text-align:left}
+.cmp td{padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;font-family:"JetBrains Mono",monospace;font-size:13px;white-space:nowrap}
+.cmp td:first-child{font-family:Archivo,sans-serif;font-size:14px;white-space:normal}
+.cmp .win{color:var(--accent);font-weight:500}
+.scroll{overflow-x:auto}
+.note{background:var(--ssoft);border-top:4px solid var(--signal);padding:16px 18px;font-size:15px}
+.note b{color:var(--signal)}
+details{margin-top:18px}
+summary{cursor:pointer;font-weight:600;color:var(--accent);padding:6px 0}
+summary:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tip{position:fixed;pointer-events:none;background:var(--raised);border:1px solid var(--line2);padding:8px 10px;font-size:13px;line-height:1.45;z-index:9;max-width:260px}
+.tip[hidden]{display:none}
+.tip b{font-weight:600}
+.tabs{display:flex;gap:0;border:1px solid var(--line2);width:max-content;margin:0 0 10px}
+.tabs button{font:600 13px Archivo,sans-serif;padding:8px 14px;border:0;background:transparent;color:var(--muted);cursor:pointer;min-height:36px}
+.tabs button[aria-pressed="true"]{background:var(--accent);color:var(--raised)}
+@media(max-width:600px){.bars .row{grid-template-columns:7.5em minmax(0,1fr) 4.2em}.cmp{font-size:13px}.cmp td,.cmp th{padding:6px 4px}}
+</style>
+
+<section class="band">
+ <div class="in">
+  <div class="label">Benchmark, 1 December 2026</div>
+  <h1>pzip stores our telescope traffic 1.30× smaller than xz, 13× faster</h1>
+  <p class="muted">We compressed 29 consecutive 15-minute captures from our network telescope (00:13 to 07:13, 20.4 GB of pcap, 230 million packets) with gzip -9, xz -9 and pzip. We compared pzip's master branch with the low-memory-compress branch. Every run used one thread, and every pzip archive decompressed to the original byte for byte.</p>
+  <div class="kpis" id="kpis"></div>
+ </div>
+</section>
+
+<section class="band" style="padding-top:0">
+ <div class="in grid2">
+  <div class="panel key">
+   <h2>pzip is smaller than xz and compresses 13–18 times faster</h2>
+   <p class="small muted">Compression ratio against compression throughput, all 29 traces together. One thread per codec. Speed axis is logarithmic.</p>
+   <div class="fig" id="scatter"></div>
+  </div>
+  <div class="panel">
+   <h2>Total archive size</h2>
+   <p class="small muted">20.4 GB of pcap. Lower is better.</p>
+   <div class="bars" id="totals"></div>
+   <p class="small muted" style="margin-top:14px">The telescope ships these traces as gzip at the default level: 7.85 GB (2.59×). pzip would store the same data in 4.15 GB, 47% less.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" style="padding-top:0">
+ <div class="in">
+  <div class="label">All runs at a glance</div>
+  <h2>Totals over the 29 traces, per codec</h2>
+  <p class="small muted">Throughput is the total pcap bytes divided by the total wall time. Peak memory is the median over the traces, with the worst trace in brackets. The best value in each column is in blue.</p>
+  <div class="panel scroll"><table class="cmp" id="agg"></table></div>
+ </div>
+</section>
+
+<section class="band alt">
+ <div class="in">
+  <div class="label">Master and low-memory-compress</div>
+  <h2>The low-memory branch writes identical archives with 35% less memory, and it is faster</h2>
+  <p>Both branches produced byte-identical archives on all 29 traces, with the default and the telescope profile. The branch maps the capture instead of copying it and drops per-packet state early. That lowers peak memory and also speeds up both directions.</p>
+  <div class="grid2" style="margin-top:18px">
+   <div class="panel">
+    <div class="tabs" role="group" aria-label="Measure"><button id="tc" aria-pressed="true">Compress</button><button id="td" aria-pressed="false">Decompress</button></div>
+    <div class="leg"><span><i style="background:var(--d2)"></i>master</span><span><i style="background:var(--d1)"></i>low-memory</span></div>
+    <div class="fig s" id="pertrace"></div>
+    <p class="small muted" style="margin:8px 0 0">Peak resident memory per trace, default profile, in GiB. Captures from 00:13 to 07:13.</p>
+   </div>
+   <div class="panel">
+    <div class="scroll"><table class="cmp" id="mvl"></table></div>
+    <p class="small muted" style="margin-top:12px">Throughput is pcap bytes over total wall time. Memory is the median peak RSS, with the worst trace in brackets.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="in">
+  <div class="label">Memory bound</div>
+  <h2>-M 512M holds on every trace once macOS's allocator cache is off. With the cache on, compression overshoots</h2>
+  <div class="grid2" style="margin-top:14px">
+   <div class="panel">
+    <div class="leg"><span><i style="background:var(--d2)"></i>compress</span><span><i style="background:var(--d1)"></i>compress, <code>MallocLargeCache=0</code></span><span><i style="background:var(--d3)"></i>decompress</span><span><i style="background:var(--signal);height:3px;vertical-align:3px"></i>512 MiB bound</span></div>
+    <div class="fig s" id="bound"></div>
+    <p class="small muted" style="margin:8px 0 0">Peak resident memory per trace, low-memory branch, default profile, <code>-M 512M</code>, in MiB. Decompression is shown with the normal allocator.</p>
+   </div>
+   <div>
+    <p>With the normal allocator, compression went over the bound on all 29 traces with the default profile (median 1,037 MiB, at most 1,295 MiB), and on 27 of 29 with the telescope profile. The overshoot does not grow with the trace size. pzip's own accounting is right: macOS keeps freed large buffers in its allocator cache and counts them as resident.</p><p>With <code>MallocLargeCache=0</code>, the same runs peak at 383–425 MiB, all under the bound, at the same speed (21.3 against 21.6 MB/s). Decompression drops from at most 392 MiB to 190 MiB. Every archive is byte-identical to the unbounded one.</p>
+    <p>During dedup on one trace, the process held 295 MiB resident, of which 71 MiB was live heap and 179 MiB freed blocks in <code>MALLOC_LARGE (empty)</code>. How much of that cache the kernel takes back depends on system memory pressure, hence the scatter.</p>
+    <div class="note"><b>The cost of the bound:</b> on one thread, <code>-M 512M</code> compresses at 21.6 MB/s against 41.5 MB/s unbounded, and decompresses at 93 against 195 MB/s, because it reads the capture twice and sorts on disk. The branch returns freed memory to the system only on Linux (glibc <code>mallopt</code>), so macOS needs its own fix.</div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt">
+ <div class="in">
+  <div class="label">Where the bytes go</div>
+  <h2>Nearly every packet is its own flow, so the flow index is half the archive</h2>
+  <p>The telescope sees 204 million flows in 230 million packets: scanners send one probe per address and port. The telescope profile leaves addresses out of the flow index, which shrinks it by 45%. The addresses then have to be carried in the header stream, which grows by 63%, so the archive ends up 1% larger.</p>
+  <div class="panel" style="margin-top:16px">
+   <div class="leg" id="secleg"></div>
+   <div class="bars" id="sections"></div>
+  </div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="in">
+  <div class="label">Through the night</div>
+  <h2>The ranking holds on every trace</h2>
+  <p class="muted">Compression ratio per 15-minute trace. pzip beats xz by 1.25–1.36× on every one.</p>
+  <div class="panel">
+   <div class="leg"><span><i style="background:var(--d4)"></i>pzip archive profile</span><span><i style="background:var(--d1)"></i>pzip</span><span><i style="background:var(--d2)"></i>xz -9</span><span><i style="background:var(--d3)"></i>gzip -9</span></div>
+   <div class="fig s" id="night"></div>
+  </div>
+  <h2 style="margin-top:36px">Every run, trace by trace</h2>
+  <p class="small muted">29 traces, 8 configurations each. Pick a measure; the best value in each row is in blue.</p>
+  <div class="tabs" role="group" aria-label="Measure per trace" id="mtabs" style="flex-wrap:wrap;width:auto;max-width:100%"></div>
+  <div class="panel scroll"><table class="cmp" id="all"></table></div>
+  <details>
+   <summary>How we measured</summary>
+   <p class="small">MacBook, 10 cores and 16 GB of memory, macOS. Three traces ran at a time, each codec on one thread: <code>gzip -9</code> (Apple gzip 479), <code>xz -9 -T1</code> (XZ Utils 5.8.3) and <code>pzip compress -j 1</code>, built from master (78746de) and low-memory-compress (7770613). pzip variants: default profile, <code>-p telescope</code>, <code>-p telescope -M 512M</code> (low-memory only) and <code>-p archive</code> (master only). Time is wall-clock time, and memory is the peak RSS from <code>/usr/bin/time -l</code>. Each archive was decompressed and compared with the original with <code>cmp</code>. Because jobs ran in parallel, absolute speeds are lower than on an idle machine. The comparisons hold, since every codec ran under the same load.</p>
+  </details>
+ </div>
+</section>
+<section class="band alt">
+ <div class="in">
+  <div class="label">More pages</div>
+  <h2>The full evaluation, page by page</h2>
+  <p class="muted">The same figure set as <code>bench/eval</code>, rebuilt for this telescope data.</p>
+  <div class="pages">
+   <a href="traces.html"><b>Per trace</b><span>Size relative to xz, ratio and speed for each of the 29 traces, and what each archive is made of.</span></a>
+   <a href="composition.html"><b>Composition</b><span>Where the bytes are before and after: headers, payload, record headers and the flow index.</span></a>
+   <a href="ablation.html"><b>Techniques</b><span>Each pzip technique added one at a time, and variations of the default such as service order.</span></a>
+   <a href="levels.html"><b>Codecs and levels</b><span>gzip, xz and zstd at every level, alone and inside pzip, with the ratio and speed frontier.</span></a>
+   <a href="variants.html"><b>Dedup, blocks, index</b><span>Dedup off, one block, the telescope and archive profiles, and archives without a flow index.</span></a>
+   <a href="threads.html"><b>Threads</b><span>How pzip, xz and zstd scale from 1 to 6 threads.</span></a>
+  </div>
+ </div>
+</section>
+<div class="tip" id="tip" hidden></div>
+
+<script src="site.js"></script>
+<script>
+{
+TB.nav('index.html');
+const D=/*DATA*/;
+const R=D.rows, B=R.reduce((a,r)=>a+r.b,0);
+const sum=(v,i)=>R.reduce((a,r)=>a+r[v][i],0);
+const med=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2};
+const agg=v=>({ratio:B/sum(v,0),bytes:sum(v,0),c:B/sum(v,1)/1e6,d:B/sum(v,2)/1e6,cm:med(R.map(r=>r[v][3])),cx:Math.max(...R.map(r=>r[v][3])),dm:med(R.map(r=>r[v][4])),dx:Math.max(...R.map(r=>r[v][4]))});
+const A={};['gz','xz','pzm','pzl','pzmt','pzlt','pzltM','pzlM','pzlMn','pzma'].forEach(v=>A[v]=agg(v));
+const f1=x=>x.toFixed(1), f2=x=>x.toFixed(2), gb=x=>(x/1e9).toFixed(2)+' GB', gib=m=>(m/1024).toFixed(2);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const tip=document.getElementById('tip');
+const show=(e,h)=>{tip.innerHTML=h;tip.hidden=false;const x=Math.min(e.clientX+14,innerWidth-tip.offsetWidth-8),y=Math.min(e.clientY+14,innerHeight-tip.offsetHeight-8);tip.style.left=x+'px';tip.style.top=y+'px'};
+const hide=()=>tip.hidden=true;
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n);
+
+document.getElementById('kpis').innerHTML=[
+ [f2(A.pzm.ratio)+'×','pzip ratio, against '+f2(A.xz.ratio)+'× for xz -9 and '+f2(A.gz.ratio)+'× for gzip -9'],
+ [f1(A.pzl.c)+' MB/s','pzip low-memory compression, against '+f1(A.xz.c)+' MB/s for xz -9'],
+ [f2(A.pzma.ratio)+'×','pzip archive profile (xz inside), '+f2(A.pzma.ratio/A.xz.ratio)+'× smaller than xz -9'],
+ [gib(A.pzl.cm)+' GiB','median peak memory compressing with the low-memory branch, against '+gib(A.pzm.cm)+' GiB on master']
+].map(([b,s])=>`<div class="kpi"><b>${b}</b><span>${s}</span></div>`).join('');
+
+const T=[['pzma','pzip archive profile','--d4'],['pzm','pzip (default)','--d1'],['pzmt','pzip telescope profile','--d1'],['xz','xz -9','--d2'],['gz','gzip -9','--d3']];
+const mx=Math.max(...T.map(t=>A[t[0]].bytes));
+document.getElementById('totals').innerHTML=T.map(([v,n,c])=>`<div class="row"><span>${n}</span><div class="track"><div class="bar" style="width:${A[v].bytes/mx*100}%;background:var(${c})"></div></div><span class="v">${gb(A[v].bytes)}</span></div>`).join('');
+
+const P=[['gz','gzip -9','--d3',1],['xz','xz -9','--d2',1],['pzm','pzip master','--d1',0],['pzl','pzip low-memory','--d1',1],['pzmt','telescope, master','--d1',0],['pzlt','telescope, low-memory','--d1',1],['pzltM','telescope, -M 512M','--d1',1],['pzlM','-M 512M','--d1',1],['pzma','archive profile','--d4',1]];
+const sc=document.getElementById('scatter');
+const drawS=()=>{const W=sc.clientWidth,H=sc.clientHeight,m={l:44,r:18,t:16,b:40};
+ const lx=Math.log10, x0=lx(1.5),x1=lx(60), X=v=>m.l+(lx(v)-x0)/(x1-x0)*(W-m.l-m.r), y0=2,y1=6, Y=v=>H-m.b-(v-y0)/(y1-y0)*(H-m.t-m.b);
+ let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Compression ratio against compression speed per codec">`;
+ [2,3,4,5,6].forEach(v=>s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l-8}" y="${Y(v)+4}" text-anchor="end">${v}×</text>`);
+ [2,5,10,20,50].filter((v,i)=>W>=520||i%2==0).forEach(v=>s+=`<line x1="${X(v)}" x2="${X(v)}" y1="${H-m.b}" y2="${H-m.b+5}" stroke="var(--line2)"/><text x="${X(v)}" y="${H-m.b+20}" text-anchor="middle">${v} MB/s</text>`);
+ s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${H-m.b}" y2="${H-m.b}" stroke="var(--line2)"/>`;
+ const lab={gz:[8,4,'start'],xz:[10,4,'start'],pzm:[0,22,'middle'],pzl:[10,-8,'start'],pzmt:[-10,20,'end'],pzlt:[8,18,'start'],pzltM:[-10,4,'end'],pzlM:[0,-12,'middle'],pzma:[10,4,'start']};
+ P.forEach(([v,n,c,fill])=>{const a=A[v],cx=X(a.c),cy=Y(a.ratio),[dx,dy,an]=lab[v];
+  s+=`<circle cx="${cx}" cy="${cy}" r="6" fill="${fill?`var(${c})`:'var(--raised)'}" stroke="${fill?'var(--raised)':`var(${c})`}" stroke-width="2"/>`;
+  if(W>=420||['gz','xz','pzl','pzma'].includes(v)) s+=`<text x="${cx+dx}" y="${cy+dy}" text-anchor="${an}" class="${v=='pzl'?'ink':''}">${n}</text>`;
+  s+=`<circle cx="${cx}" cy="${cy}" r="14" fill="transparent" data-v="${v}" data-n="${n}"/>`});
+ s+='</svg>';sc.innerHTML=s;
+ sc.querySelectorAll('[data-v]').forEach(el=>{const a=A[el.dataset.v];el.onmousemove=e=>show(e,`<b>${esc(el.dataset.n)}</b><br>ratio ${f2(a.ratio)}×<br>compress ${f1(a.c)} MB/s<br>decompress ${f1(a.d)} MB/s<br>archive ${gb(a.bytes)}`);el.onmouseleave=hide});
+};
+const ro1=new ResizeObserver(drawS);ro1.observe(sc);
+
+const rowsC=[['Compress throughput','c',' MB/s',1],['Decompress throughput','d',' MB/s',1],['Compress peak memory','cm',' GiB',0],['Decompress peak memory','dm',' GiB',0]];
+const mt=document.getElementById('mvl');
+mt.innerHTML=`<thead><tr><th>Default profile</th><th>master</th><th>low-memory</th><th>change</th></tr></thead><tbody>`+rowsC.map(([n,k,u,hi])=>{const a=A.pzm[k],b=A.pzl[k],mem=u==' GiB';
+ const fa=mem?`${gib(a)} (${gib(A.pzm[k[0]+'x'])})`:f1(a),fb=mem?`${gib(b)} (${gib(A.pzl[k[0]+'x'])})`:f1(b),ch=(b/a-1)*100;
+ return `<tr><td>${n}${mem?'':' (MB/s)'}${mem?' (GiB)':''}</td><td>${fa}</td><td class="win">${fb}</td><td class="win">${ch>0?'+':''}${ch.toFixed(0)}%</td></tr>`}).join('')+
+ `<tr><td>Archive size</td><td>${gb(A.pzm.bytes)}</td><td>${gb(A.pzl.bytes)}</td><td>identical</td></tr></tbody>`;
+
+const pt=document.getElementById('pertrace');let mode=3;
+const drawP=()=>{const W=pt.clientWidth,H=pt.clientHeight,m={l:40,r:10,t:12,b:34},n=R.length;
+ const vals=R.flatMap(r=>[r.pzm[mode],r.pzl[mode]]),top=Math.ceil(Math.max(...vals)/1024);
+ const X=i=>m.l+(i+.5)/n*(W-m.l-m.r),Y=v=>H-m.b-v/1024/top*(H-m.t-m.b);
+ let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Peak memory per trace, master against low-memory">`;
+ for(let g=0;g<=top;g++)s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(g*1024)}" y2="${Y(g*1024)}" stroke="var(--line)"/><text x="${m.l-8}" y="${Y(g*1024)+4}" text-anchor="end">${g}</text>`;
+ const step=W<520?8:4;
+ R.forEach((r,i)=>{const x=X(i),a=r.pzm[mode],b=r.pzl[mode];
+  s+=`<line x1="${x}" x2="${x}" y1="${Y(a)}" y2="${Y(b)}" stroke="var(--line2)" stroke-width="2"/><circle cx="${x}" cy="${Y(a)}" r="4.5" fill="var(--d2)" stroke="var(--raised)" stroke-width="2"/><circle cx="${x}" cy="${Y(b)}" r="4.5" fill="var(--d1)" stroke="var(--raised)" stroke-width="2"/>`;
+  if(i%step==0)s+=`<text x="${x}" y="${H-m.b+20}" text-anchor="middle">${r.t}</text>`;
+  s+=`<rect x="${x-(W-m.l-m.r)/n/2}" y="${m.t}" width="${(W-m.l-m.r)/n}" height="${H-m.t-m.b}" fill="transparent" data-i="${i}"/>`});
+ s+='</svg>';pt.innerHTML=s;
+ pt.querySelectorAll('[data-i]').forEach(el=>{const r=R[el.dataset.i];el.onmousemove=e=>show(e,`<b>${esc(r.t)}</b>, ${(r.b/2**20).toFixed(0)} MiB pcap<br>master ${gib(r.pzm[mode])} GiB<br>low-memory ${gib(r.pzl[mode])} GiB`);el.onmouseleave=hide});
+};
+const ro2=new ResizeObserver(drawP);ro2.observe(pt);
+const tc=document.getElementById('tc'),td=document.getElementById('td');
+tc.onclick=()=>{mode=3;tc.setAttribute('aria-pressed','true');td.setAttribute('aria-pressed','false');drawP()};
+td.onclick=()=>{mode=4;td.setAttribute('aria-pressed','true');tc.setAttribute('aria-pressed','false');drawP()};
+
+const bd=document.getElementById('bound');
+const drawB=()=>{const W=bd.clientWidth,H=bd.clientHeight,m={l:46,r:10,t:12,b:34},n=R.length,top=1400;
+ const X=i=>m.l+(i+.5)/n*(W-m.l-m.r),Y=v=>H-m.b-v/top*(H-m.t-m.b);
+ let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Peak memory per trace under a 512 MiB bound">`;
+ [0,400,800,1200].forEach(g=>s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(g)}" y2="${Y(g)}" stroke="var(--line)"/><text x="${m.l-8}" y="${Y(g)+4}" text-anchor="end">${g}</text>`);
+ s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(512)}" y2="${Y(512)}" stroke="var(--signal)" stroke-width="2" stroke-dasharray="6 4"/>`;
+ const step=W<520?8:4;
+ R.forEach((r,i)=>{const x=X(i);
+  s+=`<line x1="${x}" x2="${x}" y1="${Y(r.pzlM[3])}" y2="${Y(r.pzlMn[3])}" stroke="var(--line2)" stroke-width="1.5"/><circle cx="${x}" cy="${Y(r.pzlM[4])}" r="4.5" fill="var(--d3)" stroke="var(--raised)" stroke-width="2"/><circle cx="${x}" cy="${Y(r.pzlM[3])}" r="4.5" fill="var(--d2)" stroke="var(--raised)" stroke-width="2"/><circle cx="${x}" cy="${Y(r.pzlMn[3])}" r="4.5" fill="var(--d1)" stroke="var(--raised)" stroke-width="2"/>`;
+  if(i%step==0)s+=`<text x="${x}" y="${H-m.b+20}" text-anchor="middle">${r.t}</text>`;
+  s+=`<rect x="${x-(W-m.l-m.r)/n/2}" y="${m.t}" width="${(W-m.l-m.r)/n}" height="${H-m.t-m.b}" fill="transparent" data-i="${i}"/>`});
+ s+='</svg>';bd.innerHTML=s;
+ bd.querySelectorAll('[data-i]').forEach(el=>{const r=R[el.dataset.i];el.onmousemove=e=>show(e,`<b>${esc(r.t)}</b><br>compress ${r.pzlM[3]} MiB<br>compress, cache off ${r.pzlMn[3]} MiB<br>decompress ${r.pzlM[4]} MiB<br>telescope profile: compress ${r.pzltM[3]} MiB`);el.onmouseleave=hide});
+};
+const ro3=new ResizeObserver(drawB);ro3.observe(bd);
+
+const G=[['Flow index',['flow index','directory'],'--d1'],['Headers',['headers','hdr lens'],'--d2'],['Payloads',['payloads'],'--d3'],['Flow ids',['flow ids'],'--d4'],['Block metadata',['block meta'],'--g1'],['Filters and dedup',['addr filter','block filters','dedup refs','chunk table','dedup store'],'--g2']];
+document.getElementById('secleg').innerHTML=G.map(g=>`<span><i style="background:var(${g[2]})"></i>${g[0]}</span>`).join('');
+const S=[['pzm','pzip (default)'],['pzmt','telescope profile'],['pzma','archive profile']];
+const tot=v=>Object.values(D.sec[v]).reduce((a,b)=>a+b,0),smax=Math.max(...S.map(s=>tot(s[0])));
+const se=document.getElementById('sections');
+se.innerHTML=S.map(([v,n])=>{const t=tot(v);return `<div class="row"><span>${n}</span><div class="track" style="display:flex;gap:2px;width:${t/smax*100}%">${G.map(([gn,ks,c])=>{const b=ks.reduce((a,k)=>a+(D.sec[v][k]||0),0);return `<div class="bar" data-v="${v}" data-g="${gn}" data-b="${b}" style="flex:0 0 calc(${b/t*100}% - 2px);background:var(${c});border-radius:0"></div>`}).join('')}</div><span class="v">${gb(t)}</span></div>`}).join('');
+se.querySelectorAll('[data-g]').forEach(el=>{el.onmousemove=e=>show(e,`<b>${esc(el.dataset.g)}</b><br>${gb(+el.dataset.b)}, ${(el.dataset.b/tot(el.dataset.v)*100).toFixed(1)}% of the archive`);el.onmouseleave=hide});
+
+const ng=document.getElementById('night');
+const L=[['pzma','archive','--d4'],['pzm','pzip','--d1'],['xz','xz -9','--d2'],['gz','gzip -9','--d3']];
+const drawN=()=>{const W=ng.clientWidth,H=ng.clientHeight,m={l:38,r:W<520?14:74,t:12,b:34},n=R.length;
+ const X=i=>m.l+i/(n-1)*(W-m.l-m.r),y0=2,y1=6.5,Y=v=>H-m.b-(v-y0)/(y1-y0)*(H-m.t-m.b);
+ let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Compression ratio per trace through the night">`;
+ [2,3,4,5,6].forEach(v=>s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l-8}" y="${Y(v)+4}" text-anchor="end">${v}×</text>`);
+ const step=W<520?8:4;R.forEach((r,i)=>{if(i%step==0)s+=`<text x="${X(i)}" y="${H-m.b+20}" text-anchor="middle">${r.t}</text>`});
+ L.forEach(([v,nm,c])=>{s+=`<polyline fill="none" stroke="var(${c})" stroke-width="2" stroke-linejoin="round" points="${R.map((r,i)=>X(i)+','+Y(r.b/r[v][0])).join(' ')}"/>`;
+  if(W>=520){const r=R[n-1];s+=`<text x="${X(n-1)+8}" y="${Y(r.b/r[v][0])+4}">${nm}</text>`}});
+ s+=`<line id="xh" x1="0" x2="0" y1="${m.t}" y2="${H-m.b}" stroke="var(--line2)" visibility="hidden"/>`;
+ s+=`<rect x="${m.l}" y="${m.t}" width="${W-m.l-m.r}" height="${H-m.t-m.b}" fill="transparent" id="nh"/></svg>`;ng.innerHTML=s;
+ const xh=ng.querySelector('#xh');
+ ng.querySelector('#nh').onmousemove=e=>{const bx=ng.getBoundingClientRect(),i=Math.max(0,Math.min(n-1,Math.round((e.clientX-bx.left-m.l)/(W-m.l-m.r)*(n-1)))),r=R[i];
+  xh.setAttribute('x1',X(i));xh.setAttribute('x2',X(i));xh.setAttribute('visibility','visible');
+  show(e,`<b>${esc(r.t)}</b>, ${(r.p/1e6).toFixed(1)}M packets<br>`+L.map(([v,nm])=>`${nm} ${f2(r.b/r[v][0])}×`).join('<br>'))};
+ ng.querySelector('#nh').onmouseleave=()=>{xh.setAttribute('visibility','hidden');hide()};
+};
+const ro4=new ResizeObserver(drawN);ro4.observe(ng);
+
+const C=[['gz','gzip -9'],['xz','xz -9'],['pzm','pzip master'],['pzl','pzip low-mem'],['pzmt','telescope, master'],['pzlt','telescope, low-mem'],['pzlM','low-mem, -M 512M'],['pzlMn','low-mem, -M 512M, cache off'],['pzltM','telescope, -M 512M'],['pzma','archive profile']];
+const cols=[['Archive size','bytes',gb,-1],['Ratio','ratio',x=>f2(x)+'×',1],['vs xz -9','vx',x=>f2(x)+'×',1],['Compress','c',x=>f1(x)+' MB/s',1],['Decompress','d',x=>f1(x)+' MB/s',1],['Compress time','ct',x=>(x/60).toFixed(0)+' min',-1],['Compress memory','cm',null,-1],['Decompress memory','dm',null,-1]];
+C.forEach(([v])=>{A[v].vx=A.xz.bytes/A[v].bytes;A[v].ct=sum(v,1)});
+const memf=(v,k)=>{const a=A[v][k],x=A[v][k[0]+'x'];return a<1024?`${a} MiB (${x})`:`${gib(a)} GiB (${gib(x)})`};
+const best=cols.map(([,k,,dir])=>{const vs=C.map(([v])=>A[v][k]);return dir>0?Math.max(...vs):Math.min(...vs)});
+document.getElementById('agg').innerHTML=`<thead><tr><th>Codec</th>${cols.map(c=>`<th>${c[0]}</th>`).join('')}</tr></thead><tbody>`+
+ C.map(([v,n])=>`<tr><td>${n}</td>${cols.map(([,k,fm],j)=>`<td class="${A[v][k]===best[j]?'win':''}">${fm?fm(A[v][k]):memf(v,k)}</td>`).join('')}</tr>`).join('')+'</tbody>';
+
+const M=[['Ratio',(r,v)=>r.b/r[v][0],x=>f2(x)+'×',1],['Size (MB)',(r,v)=>r[v][0]/1e6,x=>x.toFixed(1),-1],['Compress (MB/s)',(r,v)=>r.b/r[v][1]/1e6,f1,1],['Decompress (MB/s)',(r,v)=>r.b/r[v][2]/1e6,f1,1],['Compress time (s)',(r,v)=>r[v][1],f1,-1],['Decompress time (s)',(r,v)=>r[v][2],f2,-1],['Compress memory (MiB)',(r,v)=>r[v][3],x=>x.toFixed(0),-1],['Decompress memory (MiB)',(r,v)=>r[v][4],x=>x.toFixed(0),-1]];
+let mi=0;const mtabs=document.getElementById('mtabs'),allT=document.getElementById('all');
+const drawT=()=>{const [nm,fn,fm,dir]=M[mi];
+ mtabs.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',i==mi));
+ allT.innerHTML=`<thead><tr><th>Trace</th><th>pcap MiB</th><th>packets</th><th>flows</th>${C.map(c=>`<th>${c[1]}</th>`).join('')}</tr></thead><tbody>`+
+  R.map(r=>{const vs=C.map(([v])=>fn(r,v)),bv=dir>0?Math.max(...vs):Math.min(...vs);
+   return `<tr><td>${esc(r.t)}</td><td>${(r.b/2**20).toFixed(0)}</td><td>${(r.p/1e6).toFixed(2)}M</td><td>${(r.f/1e6).toFixed(2)}M</td>${vs.map(x=>`<td class="${x===bv?'win':''}">${fm(x)}</td>`).join('')}</tr>`}).join('')+'</tbody>'};
+mtabs.innerHTML=M.map((m,i)=>`<button type="button" data-i="${i}">${m[0]}</button>`).join('');
+mtabs.querySelectorAll('button').forEach(b=>b.onclick=()=>{mi=+b.dataset.i;drawT()});
+drawT();
+}
+</script>

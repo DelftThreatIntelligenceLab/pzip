@@ -29,9 +29,9 @@
 //! # }
 //! ```
 
-pub mod addrfilter;
 pub mod archive;
 pub mod bounded;
+pub mod addrfilter;
 pub mod codec;
 pub mod dedup;
 pub mod delta;

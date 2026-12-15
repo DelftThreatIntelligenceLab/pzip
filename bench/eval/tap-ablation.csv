@@ -1,0 +1,10 @@
+variant,label,pct_of_xz,hpktap3-20261023T231039.pcap6,hpktap3-20261023T231039.pcap7,hpktap3-20261023T231039.pcap8
+xz,xz -9 (baseline),100.0,100.0,100.0,100.0
+sort,+ sort by flow,97.42801737682102,97.08,97.76,97.45
+sort+columns,+ columns (headers / payloads / metadata),67.2426007770663,66.74,67.69,67.29
+sort+columns+delta,"+ TCP seq/ack, IP id deltas",51.86793933665519,51.01,52.28,52.32
+sort+columns+delta+csum,+ checksum rank coding,35.08821465144371,34.17,35.54,35.56
+indexed@single,"+ flow index, local metadata (1 block)",35.624104819836965,34.79,36.01,36.08
+indexed@16M/no-dedup,"  … in 16M blocks, no dedup",39.11470837691821,38.03,38.66,40.65
+indexed@16M,  … in 16M blocks + dedup (default),36.849454878079186,36.01,36.8,37.73
+indexed@4M,  … in 4M blocks + dedup,39.515205973909595,38.81,39.39,40.34

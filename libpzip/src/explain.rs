@@ -1,6 +1,6 @@
 //! `pzip explain`: the streams pzip would hand to the codec, before
 //! compression, with every stream byte mapped back to the pcap byte it
-//! encodes, so that analysis tools can charge coded bits to pcap fields.
+//! encodes. `tools/pcapviz.py` uses this to charge coded bits to pcap fields.
 //!
 //! The layout matches `archive::compress` with one block and no dedup (dedup
 //! only acts across blocks): global flow ids and flow index, then the block's
@@ -13,9 +13,7 @@
 //! An origin >= 0 is a file offset; -1 - i is side information about packet
 //! i (flow id, header length); `GLOBAL` is file-level data (the flow index).
 
-use crate::archive::{
-    FlowIdCoder, FlowTs, PacketOrder, encode_index, flow_table, service_rank, sort_order,
-};
+use crate::archive::{FlowIdCoder, FlowTs, PacketOrder, encode_index, flow_table, service_rank, sort_order};
 use crate::codec::{put_ivarint, put_uvarint};
 use crate::delta::{DeltaCtx, addr_encode, checksum_encode};
 use crate::dissect::{Dissection, dissect};
@@ -32,11 +30,7 @@ pub struct Stream {
 
 impl Stream {
     fn new(name: &'static str) -> Stream {
-        Stream {
-            name,
-            data: Vec::new(),
-            origin: Vec::new(),
-        }
+        Stream { name, data: Vec::new(), origin: Vec::new() }
     }
 
     /// Append what `put` writes, mapping the new bytes onto the `width` bytes
@@ -46,11 +40,7 @@ impl Stream {
         let start = self.data.len();
         put(&mut self.data);
         for k in 0..self.data.len() - start {
-            self.origin.push(if field < 0 {
-                field
-            } else {
-                field + k.min(width - 1) as i64
-            });
+            self.origin.push(if field < 0 { field } else { field + k.min(width - 1) as i64 });
         }
     }
 }
@@ -80,16 +70,8 @@ pub fn explain(pcap: &PcapFile, order: PacketOrder) -> Vec<Stream> {
     g_index.put(GLOBAL, 1, |o| o.extend(encode_index(&flows)));
     let g_filter = Stream::new("addr-filter");
 
-    let (mut lens, mut hdrs, mut pays) = (
-        Stream::new("hdr-lengths"),
-        Stream::new("headers"),
-        Stream::new("payloads"),
-    );
-    let (mut ts, mut cap, mut olen) = (
-        Stream::new("ts"),
-        Stream::new("caplen"),
-        Stream::new("origlen"),
-    );
+    let (mut lens, mut hdrs, mut pays) = (Stream::new("hdr-lengths"), Stream::new("headers"), Stream::new("payloads"));
+    let (mut ts, mut cap, mut olen) = (Stream::new("ts"), Stream::new("caplen"), Stream::new("origlen"));
     let ts_split = pkts.iter().any(|p| p.ts_frac as u64 >= unit);
     let mut prev_sec = 0i64;
     let mut ctx = DeltaCtx::new();
@@ -108,28 +90,18 @@ pub fn explain(pcap: &PcapFile, order: PacketOrder) -> Vec<Stream> {
         hdrs.data.extend_from_slice(&buf[..h]);
         hdrs.origin.extend((0..h as i64).map(|k| data_off + k));
         pays.data.extend_from_slice(&buf[h..]);
-        pays.origin
-            .extend((h as i64..buf.len() as i64).map(|k| data_off + k));
+        pays.origin.extend((h as i64..buf.len() as i64).map(|k| data_off + k));
 
         if ts_split {
-            ts.put(rec_off[i], 4, |o| {
-                put_ivarint(o, p.ts_sec as i64 - prev_sec)
-            });
+            ts.put(rec_off[i], 4, |o| put_ivarint(o, p.ts_sec as i64 - prev_sec));
             ts.put(rec_off[i] + 4, 4, |o| put_uvarint(o, p.ts_frac as u64));
             prev_sec = p.ts_sec as i64;
         } else {
             let t = p.ts_sec as u64 * unit + p.ts_frac as u64;
-            ts.put(rec_off[i], 8, |o| {
-                put_uvarint(
-                    o,
-                    flow_ts.encode(fid[i], t, flows[fid[i] as usize].first_ts),
-                )
-            });
+            ts.put(rec_off[i], 8, |o| put_uvarint(o, flow_ts.encode(fid[i], t, flows[fid[i] as usize].first_ts)));
         }
         cap.put(rec_off[i] + 8, 4, |o| put_uvarint(o, p.data.len() as u64));
-        olen.put(rec_off[i] + 12, 4, |o| {
-            put_ivarint(o, p.orig_len as i64 - p.data.len() as i64)
-        });
+        olen.put(rec_off[i] + 12, 4, |o| put_ivarint(o, p.orig_len as i64 - p.data.len() as i64));
     }
     {
         // Same layout as `archive::build_block`; the prefix (mode byte,
@@ -137,15 +109,10 @@ pub fn explain(pcap: &PcapFile, order: PacketOrder) -> Vec<Stream> {
         let dis_at = |i: usize| &dis[order[i] as usize];
         let cols = !hdrs.data.is_empty();
         let widths = |i: usize| hdrcol::field_widths(dis_at(i), hlens[i]);
-        let (data, prefix, src) =
-            hdrcol::encode(&hdrs.data, &hlens, if cols { Some(&widths) } else { None });
+        let (data, prefix, src) = hdrcol::encode(&hdrs.data, &hlens, if cols { Some(&widths) } else { None });
         let mut origin = vec![GLOBAL; prefix];
         origin.extend(src.iter().map(|&j| hdrs.origin[j]));
-        hdrs = Stream {
-            name: "headers",
-            data,
-            origin,
-        };
+        hdrs = Stream { name: "headers", data, origin };
     }
     // Local metadata: section lengths, then timestamps, caplens, origlens.
     let mut meta = Stream::new("meta");

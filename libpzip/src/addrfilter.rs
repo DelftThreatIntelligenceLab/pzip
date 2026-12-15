@@ -167,24 +167,12 @@ impl AddrFilter {
         keys.dedup();
         let n = keys.len();
         if n == 0 {
-            return AddrFilter {
-                bits,
-                seed: 0,
-                seg_log: 0,
-                seg_count: 0,
-                fps: Vec::new(),
-            };
+            return AddrFilter { bits, seed: 0, seg_log: 0, seg_count: 0, fps: Vec::new() };
         }
         let (seg_log, mut seg_count) = params(n);
         let mut seed = 0u64;
         loop {
-            let mut f = AddrFilter {
-                bits,
-                seed,
-                seg_log,
-                seg_count,
-                fps: Vec::new(),
-            };
+            let mut f = AddrFilter { bits, seed, seg_log, seg_count, fps: Vec::new() };
             if let Some(order) = f.peel(&keys) {
                 let len = (seg_count as usize + 2) << seg_log;
                 f.fps = vec![0; (len * bits as usize).div_ceil(8)];
@@ -192,8 +180,7 @@ impl AddrFilter {
                 // makes the three cells XOR to its fingerprint.
                 for &(h, found) in order.iter().rev() {
                     let p = f.positions(h);
-                    let v =
-                        f.fingerprint(h) ^ f.get(p[(found + 1) % 3]) ^ f.get(p[(found + 2) % 3]);
+                    let v = f.fingerprint(h) ^ f.get(p[(found + 1) % 3]) ^ f.get(p[(found + 2) % 3]);
                     f.set(p[found], v);
                 }
                 return f;
@@ -262,18 +249,8 @@ impl AddrFilter {
     /// exactly the filter `build` gives with `bits` for the same keys.
     pub fn narrowed(&self, bits: u8) -> AddrFilter {
         assert!(bits >= 1 && bits <= self.bits, "can only narrow a filter");
-        let slots = if self.seg_count == 0 {
-            0
-        } else {
-            (self.seg_count as usize + 2) << self.seg_log
-        };
-        let mut f = AddrFilter {
-            bits,
-            seed: self.seed,
-            seg_log: self.seg_log,
-            seg_count: self.seg_count,
-            fps: vec![0; (slots * bits as usize).div_ceil(8)],
-        };
+        let slots = if self.seg_count == 0 { 0 } else { (self.seg_count as usize + 2) << self.seg_log };
+        let mut f = AddrFilter { bits, seed: self.seed, seg_log: self.seg_log, seg_count: self.seg_count, fps: vec![0; (slots * bits as usize).div_ceil(8)] };
         let mask = (1u32 << bits) - 1;
         for i in 0..slots {
             f.set(i, self.get(i) & mask);
@@ -299,25 +276,10 @@ impl AddrFilter {
         let seed = r.uvarint()?;
         let seg_log = r.bytes(1)?[0];
         let seg_count = u32::try_from(r.uvarint()?)?;
-        ensure!(
-            (1..=16).contains(&bits) && seg_log <= 24,
-            "corrupt address filter"
-        );
-        let n = if seg_count == 0 {
-            0
-        } else {
-            ((seg_count as usize + 2) << seg_log) * bits as usize
-        };
-        let Some(fps) = r.bytes(n.div_ceil(8)).ok() else {
-            bail!("corrupt address filter")
-        };
-        Ok(AddrFilter {
-            bits,
-            seed,
-            seg_log,
-            seg_count,
-            fps: fps.to_vec(),
-        })
+        ensure!((1..=16).contains(&bits) && seg_log <= 24, "corrupt address filter");
+        let n = if seg_count == 0 { 0 } else { ((seg_count as usize + 2) << seg_log) * bits as usize };
+        let Some(fps) = r.bytes(n.div_ceil(8)).ok() else { bail!("corrupt address filter") };
+        Ok(AddrFilter { bits, seed, seg_log, seg_count, fps: fps.to_vec() })
     }
 }
 
@@ -331,30 +293,17 @@ mod tests {
 
     #[test]
     fn no_false_negatives_and_the_expected_false_positive_rate() {
-        let ips: Vec<IpAddr> = (0..50_000u32)
-            .map(|i| IpAddr::from((0x0a00_0000 + i * 7919).to_be_bytes()))
-            .collect();
+        let ips: Vec<IpAddr> = (0..50_000u32).map(|i| IpAddr::from((0x0a00_0000 + i * 7919).to_be_bytes())).collect();
         for (bits, max_rate) in [(8, 0.006), (4, 0.075), (12, 0.0006), (16, 0.0002)] {
             let f = filter_of(&ips, bits);
-            assert!(
-                ips.iter().all(|&ip| f.may_contain_ip(ip)),
-                "{bits} bits: false negative"
-            );
+            assert!(ips.iter().all(|&ip| f.may_contain_ip(ip)), "{bits} bits: false negative");
             let probes = 200_000u32;
-            let fp = (0..probes)
-                .filter(|i| f.may_contain_ip(IpAddr::from((0xc000_0000 + i).to_be_bytes())))
-                .count();
-            assert!(
-                (fp as f64) < probes as f64 * max_rate,
-                "{bits} bits: {fp} false positives"
-            );
+            let fp = (0..probes).filter(|i| f.may_contain_ip(IpAddr::from((0xc000_0000 + i).to_be_bytes()))).count();
+            assert!((fp as f64) < probes as f64 * max_rate, "{bits} bits: {fp} false positives");
             // About 1.125 bits per fingerprint bit and address for millions of
             // addresses; somewhat more for smaller sets (1.19 at 50,000).
             let per_addr = f.len_bytes() as f64 * 8.0 / ips.len() as f64;
-            assert!(
-                per_addr < bits as f64 * 1.25,
-                "{bits} bits: {per_addr:.2} bits per address"
-            );
+            assert!(per_addr < bits as f64 * 1.25, "{bits} bits: {per_addr:.2} bits per address");
             let mut enc = Vec::new();
             f.encode(&mut enc);
             assert_eq!(AddrFilter::decode(&mut Reader::new(&enc)).unwrap(), f);
@@ -364,69 +313,46 @@ mod tests {
     #[test]
     fn small_and_empty_sets() {
         for n in 0..40u32 {
-            let ips: Vec<IpAddr> = (0..n)
-                .map(|i| IpAddr::from((0x0a00_0001 + i).to_be_bytes()))
-                .collect();
+            let ips: Vec<IpAddr> = (0..n).map(|i| IpAddr::from((0x0a00_0001 + i).to_be_bytes())).collect();
             for bits in [1, 4, 8, 16] {
                 let mut with_dups = ips.clone();
                 with_dups.extend_from_slice(&ips);
                 let f = filter_of(&with_dups, bits);
-                assert!(
-                    ips.iter().all(|&ip| f.may_contain_ip(ip)),
-                    "n={n} bits={bits}"
-                );
+                assert!(ips.iter().all(|&ip| f.may_contain_ip(ip)), "n={n} bits={bits}");
             }
         }
         assert!(!filter_of(&[], 8).may_contain_ip("1.2.3.4".parse().unwrap()));
         // IPv4 and IPv6 never share keys.
-        assert_ne!(
-            ip_key("1.2.3.4".parse().unwrap()),
-            ip_key("::102:304".parse().unwrap())
-        );
+        assert_ne!(ip_key("1.2.3.4".parse().unwrap()), ip_key("::102:304".parse().unwrap()));
     }
 
     #[test]
     fn narrowing_equals_building_narrower() {
         for n in [0u32, 1, 7, 1000, 30_000] {
-            let ips: Vec<IpAddr> = (0..n)
-                .map(|i| IpAddr::from((0x0a00_0000 + i * 31).to_be_bytes()))
-                .collect();
+            let ips: Vec<IpAddr> = (0..n).map(|i| IpAddr::from((0x0a00_0000 + i * 31).to_be_bytes())).collect();
             let wide = filter_of(&ips, MAX_BITS);
             for bits in [MIN_BITS, 8, 13, MAX_BITS] {
-                assert_eq!(
-                    wide.narrowed(bits),
-                    filter_of(&ips, bits),
-                    "n={n} bits={bits}"
-                );
+                assert_eq!(wide.narrowed(bits), filter_of(&ips, bits), "n={n} bits={bits}");
             }
         }
     }
 
     #[test]
     fn capture_filter_takes_the_widest_that_fits() {
-        let keys: Vec<u64> = (0..10_000u32)
-            .map(|i| key_hash(&ip_key(IpAddr::from((0x0a00_0000 + i).to_be_bytes()))))
-            .collect();
+        let keys: Vec<u64> = (0..10_000u32).map(|i| key_hash(&ip_key(IpAddr::from((0x0a00_0000 + i).to_be_bytes())))).collect();
         let width = |enc: &[u8]| enc.first().copied();
         // About 1.2 bits per fingerprint bit and address: 16 bits need about
         // 24 KB, so 24 MB of archive; 4 bits about 6 KB.
-        assert_eq!(
-            width(&capture_filter(keys.clone(), 100 << 20)),
-            Some(MAX_BITS)
-        );
+        assert_eq!(width(&capture_filter(keys.clone(), 100 << 20)), Some(MAX_BITS));
         let mid = capture_filter(keys.clone(), 12 << 20);
-        assert!(
-            (MIN_BITS + 1..MAX_BITS).contains(&width(&mid).unwrap()),
-            "{:?}",
-            width(&mid)
-        );
+        assert!((MIN_BITS + 1..MAX_BITS).contains(&width(&mid).unwrap()), "{:?}", width(&mid));
         assert!(mid.len() as u64 <= (12 << 20) / MAX_SHARE);
         assert!(capture_filter(keys, 1 << 20).is_empty());
     }
 
     #[test]
     fn hash_is_stable() {
-        // Pinned so that independent readers of the format can check theirs.
+        // Pinned so that other readers (tools/pzdump.py) can check theirs.
         assert_eq!(key_hash(&[4, 10, 0, 0, 1]), 0x6ad5_aaee_2407_2ce0);
     }
 }

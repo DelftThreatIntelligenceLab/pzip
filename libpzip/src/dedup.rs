@@ -103,10 +103,7 @@ pub fn decode_refs(raw: &[u8], nchunks: usize) -> Result<Vec<Ref>> {
     for _ in 0..n {
         let gap = r.uvarint()?;
         let id = prev + 1 + r.ivarint()?;
-        ensure!(
-            id >= 0 && (id as usize) < nchunks,
-            "corrupt dedup reference"
-        );
+        ensure!(id >= 0 && (id as usize) < nchunks, "corrupt dedup reference");
         out.push(Ref { gap, id: id as u32 });
         prev = id;
     }
@@ -114,20 +111,12 @@ pub fn decode_refs(raw: &[u8], nchunks: usize) -> Result<Vec<Ref>> {
 }
 
 /// Rebuild a block's payload stream from its stripped stream and references.
-pub fn splice<'a>(
-    stripped: &[u8],
-    refs: &[Ref],
-    chunk: impl Fn(u32) -> Result<&'a [u8]>,
-) -> Result<Vec<u8>> {
+pub fn splice<'a>(stripped: &[u8], refs: &[Ref], chunk: impl Fn(u32) -> Result<&'a [u8]>) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(stripped.len());
     let mut pos = 0usize;
     for r in refs {
-        let end = pos
-            .checked_add(r.gap as usize)
-            .filter(|&e| e <= stripped.len());
-        let Some(end) = end else {
-            anyhow::bail!("corrupt dedup gap")
-        };
+        let end = pos.checked_add(r.gap as usize).filter(|&e| e <= stripped.len());
+        let Some(end) = end else { anyhow::bail!("corrupt dedup gap") };
         out.extend_from_slice(&stripped[pos..end]);
         out.extend_from_slice(chunk(r.id)?);
         pos = end;
@@ -143,12 +132,7 @@ pub fn dedup(payloads: &[Vec<u8>], threads: usize) -> Dedup {
     let blocks: Vec<usize> = (0..payloads.len()).collect();
     let built = par_map(&blocks, threads, |&b| plan.strip(b, &payloads[b]));
     let (payloads, refs) = built.into_iter().unzip();
-    Dedup {
-        payloads,
-        refs,
-        store: plan.store,
-        chunk_lens: plan.chunk_lens,
-    }
+    Dedup { payloads, refs, store: plan.store, chunk_lens: plan.chunk_lens }
 }
 
 /// Which chunks of each block's payload stream move to the shared store.
@@ -178,32 +162,18 @@ pub(crate) fn chunk_hash(b: &[u8]) -> u64 {
 
 /// A payload stream without the chunks `removed` ((offset, length, store
 /// id), in stream order), and the encoded references that put them back.
-pub(crate) fn strip_with(
-    removed: &[(usize, u32, u32)],
-    id_base: u32,
-    payload: &[u8],
-) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn strip_with(removed: &[(usize, u32, u32)], id_base: u32, payload: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let cut: usize = removed.iter().map(|&(_, l, _)| l as usize).sum();
     let mut stripped = Vec::with_capacity(payload.len() - cut);
     let mut refs = Vec::with_capacity(removed.len());
     let mut pos = 0;
     for &(s, l, id) in removed {
         stripped.extend_from_slice(&payload[pos..s]);
-        refs.push(Ref {
-            gap: (s - pos) as u64,
-            id: id + id_base,
-        });
+        refs.push(Ref { gap: (s - pos) as u64, id: id + id_base });
         pos = s + l as usize;
     }
     stripped.extend_from_slice(&payload[pos..]);
-    (
-        stripped,
-        if refs.is_empty() {
-            Vec::new()
-        } else {
-            encode_refs(&refs)
-        },
-    )
+    (stripped, if refs.is_empty() { Vec::new() } else { encode_refs(&refs) })
 }
 
 /// Find the chunks that occur in two or more of `nblocks` payload streams.
@@ -221,21 +191,14 @@ pub(crate) fn strip_with(
 ///    group occurs in
 /// 5. serially: number shared chunks in order of first occurrence and build
 ///    the store
-pub fn plan(
-    nblocks: usize,
-    threads: usize,
-    payload: impl Fn(usize) -> Vec<u8> + Sync,
-) -> DedupPlan {
+pub fn plan(nblocks: usize, threads: usize, payload: impl Fn(usize) -> Vec<u8> + Sync) -> DedupPlan {
     let gear = gear_table();
     let blocks: Vec<usize> = (0..nblocks).collect();
 
     // 1. Chunk and hash.
     let chunked: Vec<Vec<(u64, u32)>> = par_map(&blocks, threads, |&b| {
         let p = payload(b);
-        chunks(&p, &gear)
-            .into_iter()
-            .map(|(s, l)| (chunk_hash(&p[s..s + l]), l as u32))
-            .collect()
+        chunks(&p, &gear).into_iter().map(|(s, l)| (chunk_hash(&p[s..s + l]), l as u32)).collect()
     });
 
     // 2. Candidate keys per shard. Shard lists are in (block, position)
@@ -251,17 +214,13 @@ pub fn plan(
         // Per key: distinct blocks (saturating at 2) and the last block seen.
         let mut seen: HashMap<(u64, u32), (u8, u32)> = HashMap::with_capacity(list.len());
         for &(b, i) in list {
-            let e = seen
-                .entry(chunked[b as usize][i as usize])
-                .or_insert((0, u32::MAX));
+            let e = seen.entry(chunked[b as usize][i as usize]).or_insert((0, u32::MAX));
             if e.1 != b {
                 e.0 = (e.0 + 1).min(2);
                 e.1 = b;
             }
         }
-        list.iter()
-            .map(|&(b, i)| seen[&chunked[b as usize][i as usize]].0 >= 2)
-            .collect()
+        list.iter().map(|&(b, i)| seen[&chunked[b as usize][i as usize]].0 >= 2).collect()
     });
     let mut is_cand: Vec<Vec<bool>> = chunked.iter().map(|cs| vec![false; cs.len()]).collect();
     for (list, cand) in shard_lists.iter().zip(&candidate) {
@@ -279,8 +238,7 @@ pub fn plan(
     }
     let cands: Vec<Cands> = par_map(&blocks, threads, |&b| {
         let p = payload(b);
-        let (mut bytes, mut at, mut pos) =
-            (Vec::new(), Vec::with_capacity(chunked[b].len()), 0usize);
+        let (mut bytes, mut at, mut pos) = (Vec::new(), Vec::with_capacity(chunked[b].len()), 0usize);
         for (&(_, l), &c) in chunked[b].iter().zip(&is_cand[b]) {
             at.push(bytes.len());
             if c {
@@ -335,17 +293,11 @@ pub fn plan(
             }
             group.push(Some(g));
         }
-        Shard {
-            group,
-            shared: groups.iter().map(|g| g.1 >= 2).collect(),
-        }
+        Shard { group, shared: groups.iter().map(|g| g.1 >= 2).collect() }
     });
 
     // 5. Store ids in order of first occurrence.
-    let mut key: Vec<Vec<(u16, u32)>> = chunked
-        .iter()
-        .map(|cs| vec![(0, u32::MAX); cs.len()])
-        .collect();
+    let mut key: Vec<Vec<(u16, u32)>> = chunked.iter().map(|cs| vec![(0, u32::MAX); cs.len()]).collect();
     for (sh, (list, res)) in shard_lists.iter().zip(&shards).enumerate() {
         for (&(b, i), g) in list.iter().zip(&res.group) {
             if let Some(g) = g {
@@ -354,8 +306,7 @@ pub fn plan(
         }
     }
     drop(shard_lists);
-    let mut store_id: Vec<Vec<Option<u32>>> =
-        shards.iter().map(|s| vec![None; s.shared.len()]).collect();
+    let mut store_id: Vec<Vec<Option<u32>>> = shards.iter().map(|s| vec![None; s.shared.len()]).collect();
     let (mut store, mut chunk_lens) = (Vec::new(), Vec::new());
     let mut removed = Vec::with_capacity(nblocks);
     for (b, cs) in chunked.iter().enumerate() {
@@ -374,12 +325,7 @@ pub fn plan(
         }
         removed.push(rm);
     }
-    DedupPlan {
-        store,
-        chunk_lens,
-        removed,
-        id_base: 0,
-    }
+    DedupPlan { store, chunk_lens, removed, id_base: 0 }
 }
 
 #[cfg(test)]
@@ -402,11 +348,7 @@ mod tests {
         }
         let d = dedup(&blocks, 3);
         // The object is stored (almost entirely) once.
-        assert!(
-            d.store.len() > 250_000 && d.store.len() < 320_000,
-            "store {}",
-            d.store.len()
-        );
+        assert!(d.store.len() > 250_000 && d.store.len() < 320_000, "store {}", d.store.len());
         let offsets: Vec<usize> = d
             .chunk_lens
             .iter()
@@ -433,21 +375,11 @@ mod tests {
         let mut rng = Rng::new(4);
         let data = rng.bytes(200_000);
         let gear = gear_table();
-        let a: Vec<_> = chunks(&data, &gear)
-            .iter()
-            .map(|&(s, l)| data[s..s + l].to_vec())
-            .collect();
+        let a: Vec<_> = chunks(&data, &gear).iter().map(|&(s, l)| data[s..s + l].to_vec()).collect();
         let mut shifted = rng.bytes(777);
         shifted.extend_from_slice(&data);
-        let b: Vec<_> = chunks(&shifted, &gear)
-            .iter()
-            .map(|&(s, l)| shifted[s..s + l].to_vec())
-            .collect();
+        let b: Vec<_> = chunks(&shifted, &gear).iter().map(|&(s, l)| shifted[s..s + l].to_vec()).collect();
         let common = a.iter().filter(|c| b.contains(c)).count();
-        assert!(
-            common + 3 >= a.len(),
-            "{common} of {} chunks survive a shift",
-            a.len()
-        );
+        assert!(common + 3 >= a.len(), "{common} of {} chunks survive a shift", a.len());
     }
 }

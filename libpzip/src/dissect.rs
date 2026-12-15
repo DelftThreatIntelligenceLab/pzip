@@ -21,9 +21,7 @@
 //! transform the decoder takes it from the flow index instead.
 
 use crate::flow::FlowKey;
-use etherparse::{
-    EtherType, Ethernet2Slice, LaxIpSlice, SingleVlanSlice, TcpSlice, UdpSlice, ip_number,
-};
+use etherparse::{EtherType, Ethernet2Slice, LaxIpSlice, SingleVlanSlice, TcpSlice, UdpSlice, ip_number};
 use std::ops::Range;
 
 pub const LINKTYPE_NULL: u32 = 0;
@@ -119,9 +117,7 @@ fn tcp_options(opts: &[u8], start: usize) -> (Option<usize>, Option<(usize, u8)>
 fn ip_bytes(linktype: u32, d: &[u8]) -> Option<&[u8]> {
     let is_ip = |et: EtherType| matches!(et, EtherType::IPV4 | EtherType::IPV6);
     let sll = |et_at: usize, hdr: usize| {
-        let et = EtherType(u16::from_be_bytes(
-            d.get(et_at..et_at + 2)?.try_into().ok()?,
-        ));
+        let et = EtherType(u16::from_be_bytes(d.get(et_at..et_at + 2)?.try_into().ok()?));
         if is_ip(et) { d.get(hdr..) } else { None }
     };
     match linktype {
@@ -132,9 +128,7 @@ fn ip_bytes(linktype: u32, d: &[u8]) -> Option<&[u8]> {
             for _ in 0..3 {
                 if !matches!(
                     et,
-                    EtherType::VLAN_TAGGED_FRAME
-                        | EtherType::PROVIDER_BRIDGING
-                        | EtherType::VLAN_DOUBLE_TAGGED_FRAME
+                    EtherType::VLAN_TAGGED_FRAME | EtherType::PROVIDER_BRIDGING | EtherType::VLAN_DOUBLE_TAGGED_FRAME
                 ) {
                     break;
                 }
@@ -153,11 +147,7 @@ fn ip_bytes(linktype: u32, d: &[u8]) -> Option<&[u8]> {
 }
 
 pub fn dissect(linktype: u32, d: &[u8]) -> Dissection {
-    let unparsed = Dissection {
-        hdr_len: d.len(),
-        payload: d.len()..d.len(),
-        ..Default::default()
-    };
+    let unparsed = Dissection { hdr_len: d.len(), payload: d.len()..d.len(), ..Default::default() };
     // Lax IP: falls back to the captured length when a length field is 0 (TSO)
     // or inconsistent, and picks IPv4/IPv6 by the version nibble.
     let Some((ip, _)) = ip_bytes(linktype, d).and_then(|s| LaxIpSlice::from_slice(s).ok()) else {
@@ -176,21 +166,8 @@ pub fn dissect(linktype: u32, d: &[u8]) -> Dissection {
             let l4 = off(d, p.payload);
             let total = h.total_len() as usize;
             // total == 0 happens with TSO captures; fall back to what was captured.
-            let declared = if total >= hlen {
-                total.saturating_sub(l4 - start)
-            } else {
-                p.payload.len()
-            };
-            (
-                false,
-                src,
-                dst,
-                p,
-                declared,
-                Some(start + 4),
-                Some(start..start + hlen),
-                start + 12,
-            )
+            let declared = if total >= hlen { total.saturating_sub(l4 - start) } else { p.payload.len() };
+            (false, src, dst, p, declared, Some(start + 4), Some(start..start + hlen), start + 12)
         }
         LaxIpSlice::Ipv6(ip) => {
             let h = ip.header();
@@ -198,34 +175,15 @@ pub fn dissect(linktype: u32, d: &[u8]) -> Dissection {
             let p = ip.payload();
             let l4 = off(d, p.payload);
             let plen = h.payload_length() as usize;
-            let declared = if plen > 0 {
-                plen.saturating_sub(l4 - start - 40)
-            } else {
-                p.payload.len()
-            };
-            (
-                true,
-                h.source(),
-                h.destination(),
-                p,
-                declared,
-                None,
-                None,
-                start + 8,
-            )
+            let declared = if plen > 0 { plen.saturating_sub(l4 - start - 40) } else { p.payload.len() };
+            (true, h.source(), h.destination(), p, declared, None, None, start + 8)
         }
     };
     let l4_off = off(d, ipp.payload);
     let end = l4_off + ipp.payload.len();
     let proto = ipp.ip_number.0;
     let seg_end = l4_off + declared;
-    let csum = |csum_off: usize| {
-        (seg_end <= d.len()).then_some(L4Csum {
-            start: l4_off,
-            end: seg_end,
-            csum_off,
-        })
-    };
+    let csum = |csum_off: usize| (seg_end <= d.len()).then_some(L4Csum { start: l4_off, end: seg_end, csum_off });
     let base = |key_ports: (u16, u16), hdr_len: usize| {
         let (key, dir) = FlowKey::new(v6, proto, src, key_ports.0, dst, key_ports.1);
         Dissection {
@@ -244,29 +202,18 @@ pub fn dissect(linktype: u32, d: &[u8]) -> Dissection {
     // Transport layer: TCP and UDP only, never for fragments. Everything else
     // is grouped by address pair and protocol, like any other IP payload.
     match ipp.ip_number {
-        ip_number::TCP
-            if !ipp.fragmented
-                && let Ok(t) = TcpSlice::from_slice(ipp.payload) =>
-        {
+        ip_number::TCP if !ipp.fragmented && let Ok(t) = TcpSlice::from_slice(ipp.payload) => {
             let (start, hl) = (off(d, t.slice()), t.header_slice().len());
             let (ts_off, sack) = tcp_options(t.options(), start + 20);
             Dissection {
                 port_off: Some(start),
-                tcp: Some(Tcp {
-                    seq_off: start + 4,
-                    flags: d[start + 13],
-                    ts_off,
-                    sack,
-                }),
+                tcp: Some(Tcp { seq_off: start + 4, flags: d[start + 13], ts_off, sack }),
                 payload_len: declared.saturating_sub(hl) as u32,
                 l4_csum: csum(start + 16),
                 ..base((t.source_port(), t.destination_port()), start + hl)
             }
         }
-        ip_number::UDP
-            if !ipp.fragmented
-                && let Ok(u) = UdpSlice::from_slice_lax(ipp.payload) =>
-        {
+        ip_number::UDP if !ipp.fragmented && let Ok(u) = UdpSlice::from_slice_lax(ipp.payload) => {
             let start = off(d, u.slice());
             Dissection {
                 port_off: Some(start),
@@ -275,9 +222,6 @@ pub fn dissect(linktype: u32, d: &[u8]) -> Dissection {
                 ..base((u.source_port(), u.destination_port()), start + 8)
             }
         }
-        _ => Dissection {
-            payload_len: declared as u32,
-            ..base((0, 0), l4_off)
-        },
+        _ => Dissection { payload_len: declared as u32, ..base((0, 0), l4_off) },
     }
 }

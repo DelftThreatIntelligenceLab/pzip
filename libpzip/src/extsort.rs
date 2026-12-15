@@ -40,13 +40,8 @@ pub struct TempDir {
 impl TempDir {
     /// A new hidden directory inside `parent`.
     pub fn new_in(parent: &Path) -> Result<TempDir> {
-        let path = parent.join(format!(
-            ".pzip-tmp-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, AtomicOrdering::Relaxed)
-        ));
-        std::fs::create_dir(&path)
-            .with_context(|| format!("creating temporary directory {}", path.display()))?;
+        let path = parent.join(format!(".pzip-tmp-{}-{}", std::process::id(), NEXT_FILE.fetch_add(1, AtomicOrdering::Relaxed)));
+        std::fs::create_dir(&path).with_context(|| format!("creating temporary directory {}", path.display()))?;
         Ok(TempDir { path })
     }
 
@@ -56,10 +51,7 @@ impl TempDir {
 
     /// A fresh file name in the directory.
     pub fn file(&self, tag: &str) -> PathBuf {
-        self.path.join(format!(
-            "{tag}-{}",
-            NEXT_FILE.fetch_add(1, AtomicOrdering::Relaxed)
-        ))
+        self.path.join(format!("{tag}-{}", NEXT_FILE.fetch_add(1, AtomicOrdering::Relaxed)))
     }
 }
 
@@ -118,15 +110,7 @@ impl<'t> Sorter<'t> {
         // Untouched capacity is not resident: both get their share up front
         // and never reallocate, so the budget holds whatever the record size.
         let idx_cap = mem / 4 / std::mem::size_of::<usize>();
-        Sorter {
-            tmp,
-            tag,
-            key_len,
-            buf: Vec::with_capacity(mem - mem / 4),
-            idx: Vec::with_capacity(idx_cap),
-            runs: Vec::new(),
-            records: 0,
-        }
+        Sorter { tmp, tag, key_len, buf: Vec::with_capacity(mem - mem / 4), idx: Vec::with_capacity(idx_cap), runs: Vec::new(), records: 0 }
     }
 
     pub fn push(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
@@ -188,20 +172,8 @@ impl<'t> Sorter<'t> {
         let held = self.buf.len() + self.idx.len() * std::mem::size_of::<usize>();
         if self.runs.is_empty() && held <= merge_mem {
             self.sort_buffer();
-            let Sorter {
-                buf, idx, key_len, ..
-            } = self;
-            return Ok(Sorted {
-                src: Src::Mem {
-                    buf,
-                    idx,
-                    next: 0,
-                    key_len,
-                },
-                key: Vec::new(),
-                val: Vec::new(),
-                _tmp: std::marker::PhantomData,
-            });
+            let Sorter { buf, idx, key_len, .. } = self;
+            return Ok(Sorted { src: Src::Mem { buf, idx, next: 0, key_len }, key: Vec::new(), val: Vec::new(), _tmp: std::marker::PhantomData });
         }
         self.spill()?;
         let fan_in = (merge_mem / RUN_READ_MEM).max(2);
@@ -226,12 +198,7 @@ impl<'t> Sorter<'t> {
             }
             runs = next;
         }
-        Ok(Sorted {
-            src: Src::Runs(Merge::open(&runs, key_len)?),
-            key: Vec::new(),
-            val: Vec::new(),
-            _tmp: std::marker::PhantomData,
-        })
+        Ok(Sorted { src: Src::Runs(Merge::open(&runs, key_len)?), key: Vec::new(), val: Vec::new(), _tmp: std::marker::PhantomData })
     }
 }
 
@@ -249,9 +216,7 @@ fn radix_sort(idx: &mut [usize], buf: &[u8], k: usize, mut d: usize) {
             return;
         }
         if idx.len() <= RADIX_MIN {
-            idx.sort_unstable_by(|&a, &b| {
-                buf[a + d..a + k].cmp(&buf[b + d..b + k]).then(a.cmp(&b))
-            });
+            idx.sort_unstable_by(|&a, &b| buf[a + d..a + k].cmp(&buf[b + d..b + k]).then(a.cmp(&b)));
             return;
         }
         let mut count = [0usize; 256];
@@ -313,9 +278,7 @@ struct RunWriter {
 impl RunWriter {
     fn create(path: &Path) -> Result<RunWriter> {
         let f = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(RunWriter {
-            enc: zstd::stream::write::Encoder::new(BufWriter::with_capacity(256 << 10, f), 1)?,
-        })
+        Ok(RunWriter { enc: zstd::stream::write::Encoder::new(BufWriter::with_capacity(256 << 10, f), 1)? })
     }
 
     fn write_raw(&mut self, rec: &[u8]) -> Result<()> {
@@ -339,16 +302,8 @@ struct RunReader {
 impl RunReader {
     fn open(path: &Path) -> Result<RunReader> {
         let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let dec = BufReader::with_capacity(
-            64 << 10,
-            zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(64 << 10, f))?,
-        );
-        Ok(RunReader {
-            dec,
-            path: path.to_path_buf(),
-            key: Vec::new(),
-            val: Vec::new(),
-        })
+        let dec = BufReader::with_capacity(64 << 10, zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(64 << 10, f))?);
+        Ok(RunReader { dec, path: path.to_path_buf(), key: Vec::new(), val: Vec::new() })
     }
 
     /// Read the next record into `key`/`val`; false at the end.
@@ -418,12 +373,7 @@ struct Merge {
 
 impl Merge {
     fn open(paths: &[PathBuf], key_len: usize) -> Result<Merge> {
-        let mut m = Merge {
-            runs: Vec::with_capacity(paths.len()),
-            heap: BinaryHeap::with_capacity(paths.len()),
-            key_len,
-            pending: None,
-        };
+        let mut m = Merge { runs: Vec::with_capacity(paths.len()), heap: BinaryHeap::with_capacity(paths.len()), key_len, pending: None };
         for p in paths {
             let mut r = RunReader::open(p)?;
             if r.advance(key_len)? {
@@ -435,11 +385,7 @@ impl Merge {
     }
 
     fn head(key: &[u8], run: usize) -> Head {
-        let mut h = Head {
-            key: [0; MAX_KEY],
-            len: key.len() as u8,
-            run: run as u32,
-        };
+        let mut h = Head { key: [0; MAX_KEY], len: key.len() as u8, run: run as u32 };
         h.key[..key.len()].copy_from_slice(key);
         h
     }
@@ -452,18 +398,14 @@ impl Merge {
                 self.heap.push(Self::head(&run.key, r));
             }
         }
-        let Some(h) = self.heap.pop() else {
-            return Ok(None);
-        };
+        let Some(h) = self.heap.pop() else { return Ok(None) };
         self.pending = Some(h.run as usize);
         Ok(Some(h.run as usize))
     }
 
     /// The next record in run format (key, length, value).
     fn next_raw(&mut self, out: &mut Vec<u8>) -> Result<bool> {
-        let Some(r) = self.step()? else {
-            return Ok(false);
-        };
+        let Some(r) = self.step()? else { return Ok(false) };
         let run = &self.runs[r];
         out.clear();
         out.extend_from_slice(&run.key);
@@ -474,12 +416,7 @@ impl Merge {
 }
 
 enum Src {
-    Mem {
-        buf: Vec<u8>,
-        idx: Vec<usize>,
-        next: usize,
-        key_len: usize,
-    },
+    Mem { buf: Vec<u8>, idx: Vec<usize>, next: usize, key_len: usize },
     Runs(Merge),
 }
 
@@ -495,15 +432,8 @@ impl Sorted<'_> {
     /// The next record as (key, value), valid until the next call.
     pub fn next_record(&mut self) -> Result<Option<(&[u8], &[u8])>> {
         match &mut self.src {
-            Src::Mem {
-                buf,
-                idx,
-                next,
-                key_len,
-            } => {
-                let Some(&o) = idx.get(*next) else {
-                    return Ok(None);
-                };
+            Src::Mem { buf, idx, next, key_len } => {
+                let Some(&o) = idx.get(*next) else { return Ok(None) };
                 *next += 1;
                 let k = *key_len;
                 let end = record_end(buf, o, k);
@@ -540,13 +470,7 @@ pub struct SpillBuf<'t> {
 
 impl<'t> SpillBuf<'t> {
     pub fn new(tmp: &'t TempDir, mem: usize) -> SpillBuf<'t> {
-        SpillBuf {
-            tmp,
-            mem,
-            buf: Vec::new(),
-            file: None,
-            len: 0,
-        }
+        SpillBuf { tmp, mem, buf: Vec::new(), file: None, len: 0 }
     }
 
     pub fn len(&self) -> u64 {
@@ -626,14 +550,7 @@ mod tests {
     #[test]
     fn radix_sort_matches_comparison_sort() {
         let mut rng = Rng::new(7);
-        for (k, n, distinct) in [
-            (1, 1000, 3),
-            (4, 20_000, 50),
-            (8, 50_000, 1 << 30),
-            (39, 30_000, 2000),
-            (47, 5_000, 1 << 30),
-            (16, 10, 4),
-        ] {
+        for (k, n, distinct) in [(1, 1000, 3), (4, 20_000, 50), (8, 50_000, 1 << 30), (39, 30_000, 2000), (47, 5_000, 1 << 30), (16, 10, 4)] {
             let mut buf = Vec::new();
             let mut idx = Vec::new();
             for _ in 0..n {
@@ -665,8 +582,7 @@ mod tests {
             let k = (rng.below(50) as u32).to_be_bytes();
             let vl = rng.below(40) as usize;
             let v = rng.bytes(vl);
-            s.push(&k, &[&(i as u32).to_le_bytes()[..], &v].concat())
-                .unwrap();
+            s.push(&k, &[&(i as u32).to_le_bytes()[..], &v].concat()).unwrap();
             want.push((k.to_vec(), i, v));
         }
         want.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -683,11 +599,7 @@ mod tests {
             assert!(spilled, "small budgets must spill");
         }
         drop(got);
-        assert_eq!(
-            std::fs::read_dir(tmp.path()).unwrap().count(),
-            0,
-            "run files are removed"
-        );
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "run files are removed");
     }
 
     #[test]

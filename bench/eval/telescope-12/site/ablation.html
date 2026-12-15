@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Technique ablation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css"></head>
+<body>
+<section class="band"><div class="in">
+ <div class="label">Techniques</div>
+ <h1>Checksum coding and flow context do the work on telescope traffic. Deltas add nothing</h1>
+ <p class="muted">pzip techniques added one at a time, each archive compared with plain zstd 12 on the raw pcap. Mean over three traces (05:28, 06:43 and 07:13, the lowest, median and highest pzip ratio). Every variant uses zstd 12, pzip's default coder, and every one is lossless.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="in grid21">
+ <div class="panel key">
+  <h2>Archive size as techniques are added</h2>
+  <p class="small muted">Percent of plain zstd 12. Lower is better. The dashed line is xz -9 on the same traces.</p>
+  <div id="steps"></div>
+ </div>
+ <div>
+  <h3>Why each step does what it does here</h3>
+  <p class="small"><b>Sort by flow</b> and <b>deltas</b> barely help. A telescope flow is usually a single probe, so there is no earlier packet in the flow to group with or predict from.</p>
+  <p class="small"><b>Columns</b> give 8 points, by keeping headers, payloads and record metadata in separate streams.</p>
+  <p class="small"><b>Checksum rank coding</b> is the largest single step, at 19 points. pzip recomputes every IP, TCP and UDP checksum and stores its rank among the predicted values, so a valid checksum becomes 0. In the raw pcap each one is two near-random bytes, and every probe carries two of them (IP and TCP or UDP).</p>
+  <p class="small"><b>The flow index</b> costs space on its own, but it enables flow context: addresses and ports are rebuilt from the index instead of being stored in every header, and timestamps are coded per flow. Together they bring the archive to 68% of plain zstd. Without flow context the same archive is 42% larger.</p>
+ </div>
+</div></section>
+
+<section class="band alt"><div class="in">
+ <div class="label">Variations of the default</div>
+ <h2>Ordering packets by service would shrink these archives by another 8%</h2>
+ <p>Each variant changes one setting of the full default, at the same block size. Bars show the size relative to the default variant above it.</p>
+ <div class="grid2" style="margin-top:14px">
+  <div class="panel"><h3>Single block</h3><div id="single"></div></div>
+  <div class="panel"><h3>16M blocks (default) and 4M blocks</h3><div id="blocks"></div></div>
+ </div>
+ <div class="finding" style="margin-top:20px"><b>Service order</b> (<code>--order services</code>) stores flows sorted by protocol, then by service port (the lower of the two ports), then by the address on that port, instead of by first appearance. On a telescope that puts all probes of one port to one dark address next to each other, so their headers repeat closely: 8.1% smaller at 16M blocks and 8.8% smaller at 4M. On this data it is the largest gain left to take.</div>
+</div></section>
+
+<section class="band"><div class="in">
+ <h2>All variants</h2>
+ <div class="panel scroll"><table class="cmp" id="tbl"></table></div>
+ <p class="small muted" style="margin-top:12px">Run with <code>pzip bench --runs 1 -j 4 -c zstd:12 --block-sizes 4M,16M</code>. Speeds from this run are not shown, because it shared the machine with other experiments.</p>
+</div></section>
+
+<script src="site.js"></script>
+<script>
+{
+const T = TB;
+T.nav('ablation.html');
+T.data().then(E => {
+  const A = E.ablation, V = Object.fromEntries(A.variants.map(v => [v.name, v]));
+  const STEPS = [['plain', 'zstd 12 on the raw pcap'], ['sort', '+ sort by flow'], ['sort+columns', '+ columns'], ['sort+columns+delta', '+ seq/ack and IP id deltas'],
+    ['sort+columns+delta+csum', '+ checksum rank coding'], ['indexed@single', '+ flow index and flow context'], ['indexed@16M', '… in 16M blocks (default)'], ['indexed@4M', '… in 4M blocks']];
+  T.bars(document.getElementById('steps'), STEPS.map(([k, l]) => ({ label: l, value: V[k].rel * 100, color: k === 'plain' ? '--g1' : '--d1', text: (V[k].rel * 100).toFixed(1) + '%', hl: k === 'indexed@16M',
+    tip: `<b>${T.esc(l)}</b><br>${(V[k].rel * 100).toFixed(1)}% of plain zstd 12<br>` + A.traces.map((t, i) => `${t}: ${(V[k].per[i] * 100).toFixed(1)}%`).join('<br>') })),
+    { max: 100, ref: { value: A.xz_rel * 100, label: 'xz -9: ' + (A.xz_rel * 100).toFixed(1) + '%' } });
+
+  const rel = (k, b) => (V[k].size / V[b].size - 1) * 100;
+  const SV = [['indexed@single', 'default (all on)'], ['indexed@single/no-flow-ctx', 'no flow context'], ['indexed@single/header-rows', 'headers as rows'], ['indexed@single/groups', 'header groups'],
+    ['indexed@single/delta-v5', 'format v5 deltas'], ['indexed@single/delta-no-len', 'no length prediction'], ['indexed@single/delta-no-roles', 'no role prediction'], ['indexed@single/delta-no-win', 'no window prediction'],
+    ['indexed@single/delta-no-ack-rank', 'no ack rank'], ['indexed@single/delta-no-ts-clock', 'no TSval clock'], ['indexed@single/delta-no-sack', 'no SACK prediction']];
+  const bar = (k, b, l) => { const r = rel(k, b); return { label: l, value: V[k].size / V[b].size * 100, color: r < -0.05 ? '--d1' : r > 0.05 ? '--d2' : '--g1', text: k === b ? '100%' : T.pct(r), hl: k === b }; };
+  T.bars(document.getElementById('single'), SV.map(([k, l]) => bar(k, 'indexed@single', l)), { max: 145 });
+  const BV = b => [[`indexed@${b}`, 'default'], [`indexed@${b}/no-dedup`, 'no dedup'], [`indexed@${b}/order-services`, 'order by service'], [`indexed@${b}/index-ports`, 'index ports only']].concat(b === '16M' ? [['telescope@16M', 'telescope profile']] : []);
+  T.bars(document.getElementById('blocks'), [{ sub: '16M blocks' }, ...BV('16M').map(([k, l]) => bar(k, 'indexed@16M', l)), { sub: '4M blocks' }, ...BV('4M').map(([k, l]) => bar(k, 'indexed@4M', l))], { max: 145 });
+
+  T.table(document.getElementById('tbl'), ['Variant', 'Size (3 traces)', '% of plain zstd 12', ...A.traces],
+    A.variants.map(v => [`<code>${T.esc(v.name)}</code>`, T.mb(v.size), { v: (v.rel * 100).toFixed(1) + '%', win: v.name === 'indexed@16M/order-services' }, ...v.per.map(x => (x * 100).toFixed(1) + '%')]),
+    i => A.variants[i].name === 'indexed@16M');
+});
+}
+</script>
+</body></html>

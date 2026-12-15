@@ -6,9 +6,7 @@ use libpzip::synth::{Scenario, generate};
 fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     let dir = args.next().unwrap_or_else(|| "bench/corpus".into());
-    let scale: usize = args
-        .next()
-        .map_or(400, |s| s.parse().expect("scale must be a number"));
+    let scale: usize = args.next().map_or(400, |s| s.parse().expect("scale must be a number"));
     std::fs::create_dir_all(&dir)?;
     for sc in Scenario::ALL {
         // Bulk flows are large; keep that file comparable in size to the others.
@@ -23,11 +21,7 @@ fn main() -> std::io::Result<()> {
         let path = format!("{dir}/synth-{}.pcap", sc.name());
         let bytes = pcap.to_bytes();
         std::fs::write(&path, &bytes)?;
-        println!(
-            "{path}: {} packets, {} bytes",
-            pcap.packets.len(),
-            bytes.len()
-        );
+        println!("{path}: {} packets, {} bytes", pcap.packets.len(), bytes.len());
     }
     Ok(())
 }

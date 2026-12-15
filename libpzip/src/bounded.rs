@@ -51,15 +51,11 @@
 
 use crate::addrfilter::{self, AddrFilter};
 use crate::archive::{
-    Archive, BlockCfg, BlockCtx, BlockPkt, BlockRef, ChunkLookup, Coder, DirBlock, DirSummary,
-    F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, FlowEntry, FlowIdCoder, G_CHUNKS, G_FIDS, G_INDEX,
-    MAGIC, NGLOBAL, Options, PacketOrder, ReadStats, STORE_BLOCK, Side, StreamRef, Strip,
-    archive_flags, build_block, encode_directory, encode_head, pack_block, payload_stream,
+    Archive, BlockCtx, BlockCfg, BlockPkt, BlockRef, ChunkLookup, Coder, DirBlock, DirSummary, F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, FlowEntry,
+    FlowIdCoder, G_CHUNKS, G_FIDS, G_INDEX, MAGIC, NGLOBAL, Options, PacketOrder, ReadStats, STORE_BLOCK, Side, Strip, StreamRef, archive_flags,
+    build_block, encode_directory, encode_head, pack_block, payload_stream,
 };
-use crate::codec::{
-    Codec, Trace, compress as compress_stream, compress_memory, compress_reader, par_map,
-    par_map_chunked, put_ivarint, put_uvarint,
-};
+use crate::codec::{Codec, Trace, compress as compress_stream, compress_memory, compress_reader, par_map, par_map_chunked, put_ivarint, put_uvarint};
 use crate::dedup::decode_refs;
 use crate::dissect::dissect;
 use crate::extsort::{RUN_WRITE_MEM, Sorter, SpillBuf, TempDir};
@@ -107,53 +103,29 @@ pub struct Bounds {
 
 impl Bounds {
     pub fn new(limit: usize, tmp_parent: PathBuf) -> Bounds {
-        Bounds {
-            limit,
-            tmp_parent,
-            sort_cap: 0,
-            fit_cap: 0,
-        }
+        Bounds { limit, tmp_parent, sort_cap: 0, fit_cap: 0 }
     }
 
     fn cap(&self, v: usize) -> usize {
-        if self.sort_cap > 0 {
-            v.min(self.sort_cap)
-        } else {
-            v
-        }
+        if self.sort_cap > 0 { v.min(self.sort_cap) } else { v }
     }
 
     fn fit(&self, v: usize) -> usize {
-        if self.fit_cap > 0 {
-            v.min(self.fit_cap)
-        } else {
-            v
-        }
+        if self.fit_cap > 0 { v.min(self.fit_cap) } else { v }
     }
 
     /// What the phases may use: the limit minus `BASE_MEM` and a margin of
     /// 1/16 for allocator overhead.
     fn avail(&self) -> Result<usize> {
-        (self.limit - self.limit / 16)
-            .checked_sub(BASE_MEM)
-            .filter(|&a| a >= MIN_DECODE_SORT * 2)
-            .with_context(|| {
-                format!(
-                    "a memory bound of {} is too small: pzip itself needs about {}",
-                    mib(self.limit),
-                    mib(limit_for(2 * MIN_DECODE_SORT))
-                )
-            })
+        (self.limit - self.limit / 16).checked_sub(BASE_MEM).filter(|&a| a >= MIN_DECODE_SORT * 2).with_context(|| {
+            format!("a memory bound of {} is too small: pzip itself needs about {}", mib(self.limit), mib(limit_for(2 * MIN_DECODE_SORT)))
+        })
     }
 }
 
 fn mib(b: usize) -> String {
     let m = b as f64 / (1 << 20) as f64;
-    if m < 10.0 {
-        format!("{m:.1} MiB")
-    } else {
-        format!("{} MiB", b.div_ceil(1 << 20))
-    }
+    if m < 10.0 { format!("{m:.1} MiB") } else { format!("{} MiB", b.div_ceil(1 << 20)) }
 }
 
 /// The bound under which the phases get `avail` bytes (inverse of
@@ -217,11 +189,7 @@ fn service_key(key: &Option<FlowKey>) -> [u8; SVC_LEN] {
     match key {
         None => b[0] = 1,
         Some(k) => {
-            let (port, host) = if k.pb < k.pa {
-                (k.pb, k.b)
-            } else {
-                (k.pa, k.a)
-            };
+            let (port, host) = if k.pb < k.pa { (k.pb, k.b) } else { (k.pa, k.a) };
             b[1] = k.proto;
             b[2..4].copy_from_slice(&port.to_be_bytes());
             b[4] = k.v6 as u8;
@@ -267,17 +235,7 @@ fn be64(b: &[u8]) -> u64 {
 fn encode_flow(fe: &FlowEntry) -> [u8; KEY_LEN + 49] {
     let mut b = [0u8; KEY_LEN + 49];
     b[..KEY_LEN].copy_from_slice(&key_bytes(&fe.key));
-    for (k, v) in [
-        fe.pkts,
-        fe.bytes,
-        fe.first_ts,
-        fe.last_ts,
-        fe.min_ts,
-        fe.max_ts,
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (k, v) in [fe.pkts, fe.bytes, fe.first_ts, fe.last_ts, fe.min_ts, fe.max_ts].iter().enumerate() {
         b[KEY_LEN + 8 * k..KEY_LEN + 8 * k + 8].copy_from_slice(&v.to_le_bytes());
     }
     b[KEY_LEN + 48] = fe.init_dir;
@@ -286,16 +244,7 @@ fn encode_flow(fe: &FlowEntry) -> [u8; KEY_LEN + 49] {
 
 fn decode_flow(b: &[u8]) -> FlowEntry {
     let v = |k: usize| u64_at(b, KEY_LEN + 8 * k);
-    FlowEntry {
-        key: key_from(b),
-        pkts: v(0),
-        bytes: v(1),
-        first_ts: v(2),
-        last_ts: v(3),
-        min_ts: v(4),
-        max_ts: v(5),
-        init_dir: b[KEY_LEN + 48],
-    }
+    FlowEntry { key: key_from(b), pkts: v(0), bytes: v(1), first_ts: v(2), last_ts: v(3), min_ts: v(4), max_ts: v(5), init_dir: b[KEY_LEN + 48] }
 }
 
 // ---------------------------------------------------------------------------
@@ -330,14 +279,7 @@ impl PcapStream {
         }
         let format = Format::parse(&h).with_context(|| path.display().to_string())?;
         header.copy_from_slice(&h);
-        Ok(PcapStream {
-            r,
-            format,
-            header,
-            remaining: len - GLOBAL_HEADER_LEN as u64,
-            trailer: None,
-            max_trailer,
-        })
+        Ok(PcapStream { r, format, header, remaining: len - GLOBAL_HEADER_LEN as u64, trailer: None, max_trailer })
     }
 
     fn take_trailer(&mut self, mut t: Vec<u8>) -> Result<bool> {
@@ -401,13 +343,7 @@ struct IndexWriter<'t> {
 
 impl<'t> IndexWriter<'t> {
     fn new(tmp: &'t TempDir, mem: usize) -> IndexWriter<'t> {
-        IndexWriter {
-            sec: (0..10).map(|_| SpillBuf::new(tmp, mem / 10)).collect(),
-            prev_first: 0,
-            next_exc: 0,
-            id: 0,
-            scratch: Vec::new(),
-        }
+        IndexWriter { sec: (0..10).map(|_| SpillBuf::new(tmp, mem / 10)).collect(), prev_first: 0, next_exc: 0, id: 0, scratch: Vec::new() }
     }
 
     fn put(&mut self, s: usize, f: impl FnOnce(&mut Vec<u8>)) -> Result<()> {
@@ -431,16 +367,9 @@ impl<'t> IndexWriter<'t> {
             None => self.sec[0].extend(&[0])?,
             Some(k) => {
                 let swap = fe.init_dir == 1;
-                self.sec[0].extend(&[
-                    if k.v6 { 6 } else { 4 } | if swap { 0x80 } else { 0 },
-                    k.proto,
-                ])?;
+                self.sec[0].extend(&[if k.v6 { 6 } else { 4 } | if swap { 0x80 } else { 0 }, k.proto])?;
                 let w = if k.v6 { 16 } else { 4 };
-                let ((ia, ip), (ra, rp)) = if swap {
-                    ((k.b, k.pb), (k.a, k.pa))
-                } else {
-                    ((k.a, k.pa), (k.b, k.pb))
-                };
+                let ((ia, ip), (ra, rp)) = if swap { ((k.b, k.pb), (k.a, k.pa)) } else { ((k.a, k.pa), (k.b, k.pb)) };
                 self.sec[1].extend(&ia[..w])?;
                 self.sec[2].extend(&ra[..w])?;
                 self.sec[3].extend(&ip.to_be_bytes())?;
@@ -452,9 +381,7 @@ impl<'t> IndexWriter<'t> {
         let prev = self.prev_first;
         self.put(7, |o| put_ivarint(o, fe.first_ts as i64 - prev))?;
         self.prev_first = fe.first_ts as i64;
-        self.put(8, |o| {
-            put_ivarint(o, fe.last_ts as i64 - fe.first_ts as i64)
-        })?;
+        self.put(8, |o| put_ivarint(o, fe.last_ts as i64 - fe.first_ts as i64))?;
         self.id += 1;
         Ok(())
     }
@@ -567,13 +494,7 @@ impl IndexReader {
         }
         ensure!(off <= s.raw, "corrupt flow index");
         sec.push(open_at(off, s.raw - off)?);
-        let mut r = IndexReader {
-            sec,
-            prev_first: 0,
-            exc: None,
-            id: 0,
-            nflows: ar.nflows as u64,
-        };
+        let mut r = IndexReader { sec, prev_first: 0, exc: None, id: 0, nflows: ar.nflows as u64 };
         r.exc = r.read_exc(0)?;
         Ok(r)
     }
@@ -586,22 +507,12 @@ impl IndexReader {
         }
         let mut chained = std::io::Cursor::new(b).chain(s);
         let gap = read_uvarint(&mut chained)?;
-        let id = next
-            .checked_add(gap)
-            .filter(|&id| id < self.nflows)
-            .context("corrupt flow index exceptions")?;
-        Ok(Some((
-            id,
-            read_uvarint(&mut chained)?,
-            read_uvarint(&mut chained)?,
-        )))
+        let id = next.checked_add(gap).filter(|&id| id < self.nflows).context("corrupt flow index exceptions")?;
+        Ok(Some((id, read_uvarint(&mut chained)?, read_uvarint(&mut chained)?)))
     }
 
     fn next(&mut self) -> Result<FlowEntry> {
-        ensure!(
-            self.id < self.nflows,
-            "corrupt flow index: more flows than the directory says"
-        );
+        ensure!(self.id < self.nflows, "corrupt flow index: more flows than the directory says");
         let fam = read_u8(&mut self.sec[0])?;
         let init_dir = fam >> 7;
         let key = match fam & 0x7f {
@@ -611,40 +522,14 @@ impl IndexReader {
                 let proto = read_u8(&mut self.sec[0])?;
                 let w = if v6 { 16 } else { 4 };
                 let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
-                self.sec[1]
-                    .read_exact(&mut a[..w])
-                    .context("corrupt flow index")?;
-                self.sec[2]
-                    .read_exact(&mut b[..w])
-                    .context("corrupt flow index")?;
+                self.sec[1].read_exact(&mut a[..w]).context("corrupt flow index")?;
+                self.sec[2].read_exact(&mut b[..w]).context("corrupt flow index")?;
                 let mut p = [0u8; 2];
-                self.sec[3]
-                    .read_exact(&mut p)
-                    .context("corrupt flow index")?;
+                self.sec[3].read_exact(&mut p).context("corrupt flow index")?;
                 let pa = u16::from_be_bytes(p);
-                self.sec[4]
-                    .read_exact(&mut p)
-                    .context("corrupt flow index")?;
+                self.sec[4].read_exact(&mut p).context("corrupt flow index")?;
                 let pb = u16::from_be_bytes(p);
-                Some(if init_dir == 1 {
-                    FlowKey {
-                        v6,
-                        proto,
-                        a: b,
-                        pa: pb,
-                        b: a,
-                        pb: pa,
-                    }
-                } else {
-                    FlowKey {
-                        v6,
-                        proto,
-                        a,
-                        pa,
-                        b,
-                        pb,
-                    }
-                })
+                Some(if init_dir == 1 { FlowKey { v6, proto, a: b, pa: pb, b: a, pb: pa } } else { FlowKey { v6, proto, a, pa, b, pb } })
             }
             _ => bail!("corrupt flow index"),
         };
@@ -653,27 +538,12 @@ impl IndexReader {
         self.prev_first += read_ivarint(&mut self.sec[7])?;
         let first_ts = self.prev_first as u64;
         let last_ts = (self.prev_first + read_ivarint(&mut self.sec[8])?) as u64;
-        let mut fe = FlowEntry {
-            key,
-            pkts,
-            bytes,
-            first_ts,
-            last_ts,
-            min_ts: first_ts,
-            max_ts: last_ts,
-            init_dir,
-        };
+        let mut fe = FlowEntry { key, pkts, bytes, first_ts, last_ts, min_ts: first_ts, max_ts: last_ts, init_dir };
         if let Some((id, dmin, dmax)) = self.exc
             && id == self.id
         {
-            fe.min_ts = fe
-                .first_ts
-                .checked_sub(dmin)
-                .context("corrupt flow index exceptions")?;
-            fe.max_ts = fe
-                .last_ts
-                .checked_add(dmax)
-                .context("corrupt flow index exceptions")?;
+            fe.min_ts = fe.first_ts.checked_sub(dmin).context("corrupt flow index exceptions")?;
+            fe.max_ts = fe.last_ts.checked_add(dmax).context("corrupt flow index exceptions")?;
             self.exc = self.read_exc(id + 1)?;
         }
         self.id += 1;
@@ -700,10 +570,7 @@ impl StorageFlows<'_> {
             StorageFlows::Ranked(r) => {
                 let mut b = [0u8; 4 + KEY_LEN + 49];
                 r.read_exact(&mut b).context("corrupt flow index")?;
-                Ok((
-                    u32::from_le_bytes(b[..4].try_into().unwrap()),
-                    decode_flow(&b[4..]),
-                ))
+                Ok((u32::from_le_bytes(b[..4].try_into().unwrap()), decode_flow(&b[4..])))
             }
         }
     }
@@ -732,8 +599,7 @@ fn read_spilled(t: &File, b: &SpilledBlock) -> Result<Vec<u8>> {
 #[cfg(unix)]
 fn read_at(f: &File, buf: &mut [u8], off: u64) -> Result<()> {
     use std::os::unix::fs::FileExt;
-    f.read_exact_at(buf, off)
-        .context("reading a temporary file")
+    f.read_exact_at(buf, off).context("reading a temporary file")
 }
 
 #[cfg(windows)]
@@ -756,11 +622,7 @@ fn spilled_pkts(f: Format, raw: &[u8]) -> Vec<BlockPkt<'_>> {
         let fid = u32::from_le_bytes(raw[p..p + 4].try_into().unwrap());
         let first_ts = u64_at(raw, p + 4);
         let (rec, used) = f.read_record_ref(&raw[p + 12..]).expect("temporary block");
-        v.push(BlockPkt {
-            p: rec,
-            fid,
-            first_ts,
-        });
+        v.push(BlockPkt { p: rec, fid, first_ts });
         p += 12 + used;
     }
     v
@@ -774,11 +636,7 @@ struct Out<'w> {
 
 impl Out<'_> {
     fn put(&mut self, b: &[u8]) -> Result<StreamRef> {
-        let r = StreamRef {
-            off: self.n,
-            clen: b.len() as u64,
-            raw: 0,
-        };
+        let r = StreamRef { off: self.n, clen: b.len() as u64, raw: 0 };
         self.w.write_all(b)?;
         self.n += b.len() as u64;
         Ok(r)
@@ -815,9 +673,7 @@ impl<'t> FlowRecords<'t> {
     fn finish(self, merge_mem: usize) -> Result<FlowIter<'t>> {
         Ok(match self {
             FlowRecords::Sorted(s) => FlowIter::Sorted(s.finish(merge_mem)?),
-            FlowRecords::InOrder(b) => {
-                FlowIter::InOrder(buffered(b.reader()?), [0; 8 + KEY_LEN + 49])
-            }
+            FlowRecords::InOrder(b) => FlowIter::InOrder(buffered(b.reader()?), [0; 8 + KEY_LEN + 49]),
         })
     }
 }
@@ -859,23 +715,13 @@ impl FlowTable {
     const ENTRY: usize = std::mem::size_of::<(FlowEntry, u64)>();
 
     fn new(mem: usize) -> FlowTable {
-        FlowTable {
-            ids: hashbrown::HashTable::new(),
-            hasher: std::hash::RandomState::new(),
-            chunks: Vec::new(),
-            len: 0,
-            mem,
-        }
+        FlowTable { ids: hashbrown::HashTable::new(), hasher: std::hash::RandomState::new(), chunks: Vec::new(), len: 0, mem }
     }
 
     /// Memory of the hash table's slots when it holds up to `cap` ids: at
     /// most 7/8 full, a power of two, 5 bytes per slot.
     fn slots_mem(cap: usize) -> usize {
-        if cap == 0 {
-            0
-        } else {
-            (cap * 8 / 7).next_power_of_two() * 5
-        }
+        if cap == 0 { 0 } else { (cap * 8 / 7).next_power_of_two() * 5 }
     }
 
     fn entry(&self, f: u32) -> &(FlowEntry, u64) {
@@ -885,14 +731,7 @@ impl FlowTable {
 
     /// The flow of packet `i`, counted in its statistics, and the flow's
     /// first index. `None` once the table would outgrow its share.
-    fn push(
-        &mut self,
-        i: u64,
-        key: Option<FlowKey>,
-        dir: u8,
-        ts: u64,
-        len: usize,
-    ) -> Option<(u32, u64)> {
+    fn push(&mut self, i: u64, key: Option<FlowKey>, dir: u8, ts: u64, len: usize) -> Option<(u32, u64)> {
         use std::hash::BuildHasher;
         let h = self.hasher.hash_one(key);
         let found = self.ids.find(h, |&f| self.entry(f).0.key == key).copied();
@@ -901,9 +740,7 @@ impl FlowTable {
             None => {
                 let entries = self.chunks.len() * Self::CHUNK * Self::ENTRY;
                 if self.len % Self::CHUNK == 0 {
-                    if entries + Self::CHUNK * Self::ENTRY + Self::slots_mem(self.ids.capacity())
-                        > self.mem
-                    {
+                    if entries + Self::CHUNK * Self::ENTRY + Self::slots_mem(self.ids.capacity()) > self.mem {
                         return None;
                     }
                     self.chunks.push(Vec::with_capacity(Self::CHUNK));
@@ -912,41 +749,17 @@ impl FlowTable {
                     // The old and the new slots are alive together while the
                     // table grows.
                     let cap = (self.ids.capacity() * 2).max(1 << 12);
-                    if entries + Self::slots_mem(self.ids.capacity()) + Self::slots_mem(cap)
-                        > self.mem
-                    {
+                    if entries + Self::slots_mem(self.ids.capacity()) + Self::slots_mem(cap) > self.mem {
                         return None;
                     }
                     let (chunks, hasher) = (&self.chunks, &self.hasher);
-                    self.ids.reserve(cap - self.ids.len(), |&f| {
-                        hasher.hash_one(
-                            chunks[f as usize / Self::CHUNK][f as usize % Self::CHUNK]
-                                .0
-                                .key,
-                        )
-                    });
+                    self.ids.reserve(cap - self.ids.len(), |&f| hasher.hash_one(chunks[f as usize / Self::CHUNK][f as usize % Self::CHUNK].0.key));
                 }
-                self.chunks.last_mut().unwrap().push((
-                    FlowEntry {
-                        key,
-                        first_ts: ts,
-                        min_ts: ts,
-                        max_ts: ts,
-                        init_dir: dir,
-                        ..Default::default()
-                    },
-                    i,
-                ));
+                self.chunks.last_mut().unwrap().push((FlowEntry { key, first_ts: ts, min_ts: ts, max_ts: ts, init_dir: dir, ..Default::default() }, i));
                 let f = self.len as u32;
                 self.len += 1;
                 let (chunks, hasher) = (&self.chunks, &self.hasher);
-                self.ids.insert_unique(h, f, |&g| {
-                    hasher.hash_one(
-                        chunks[g as usize / Self::CHUNK][g as usize % Self::CHUNK]
-                            .0
-                            .key,
-                    )
-                });
+                self.ids.insert_unique(h, f, |&g| hasher.hash_one(chunks[g as usize / Self::CHUNK][g as usize % Self::CHUNK].0.key));
                 f
             }
         };
@@ -965,14 +778,7 @@ impl FlowTable {
 /// the in-memory path finds flows. `None` if the table would outgrow its
 /// share of the bound; the caller then uses `flows_by_sort`.
 #[allow(clippy::too_many_arguments)]
-fn flows_by_table<'t>(
-    input: &Path,
-    bounds: &Bounds,
-    avail: usize,
-    threads: usize,
-    tmp: &'t TempDir,
-    plen: usize,
-) -> Result<Option<Flows<'t>>> {
+fn flows_by_table<'t>(input: &Path, bounds: &Bounds, avail: usize, threads: usize, tmp: &'t TempDir, plen: usize) -> Result<Option<Flows<'t>>> {
     // Alive while the capture is read: the table, the packet→flow sort and a
     // batch. Then the table is copied into the flow and address sorts.
     let mut table = FlowTable::new(bounds.cap(avail * 2 / 5));
@@ -980,8 +786,7 @@ fn flows_by_table<'t>(
     let mut rd = PcapStream::open(input, avail / 4)?;
     let (f, header) = (rd.format, rd.header);
     let (lt, unit) = (f.linktype, f.ts_unit());
-    let (mut n, mut ts_split, mut t_min, mut t_max, mut data_bytes) =
-        (0u64, false, u64::MAX, 0u64, 0u64);
+    let (mut n, mut ts_split, mut t_min, mut t_max, mut data_bytes) = (0u64, false, u64::MAX, 0u64, 0u64);
     let mut batch = Vec::with_capacity(BATCH_BYTES + (64 << 10));
     let mut starts = Vec::new();
     let mut val = Vec::with_capacity(plen + 8);
@@ -1050,46 +855,19 @@ fn flows_by_table<'t>(
     for h in seen.drain() {
         s7.push(&h.to_be_bytes(), &[])?;
     }
-    Ok(Some(Flows {
-        format: f,
-        header,
-        trailer,
-        n,
-        ts_split,
-        t_min,
-        t_max,
-        data_bytes,
-        nflows,
-        s2,
-        s3: FlowRecords::InOrder(s3),
-        s7,
-    }))
+    Ok(Some(Flows { format: f, header, trailer, n, ts_split, t_min, t_max, data_bytes, nflows, s2, s3: FlowRecords::InOrder(s3), s7 }))
 }
 
 /// Stages 1 and 2 with sorts: (flow key, index) records group each flow's
 /// packets, and a walk over them gives each flow's statistics.
 #[allow(clippy::too_many_arguments)]
-fn flows_by_sort<'t>(
-    input: &Path,
-    bounds: &Bounds,
-    avail: usize,
-    threads: usize,
-    tmp: &'t TempDir,
-    plen: usize,
-    trace: &Trace,
-) -> Result<Flows<'t>> {
+fn flows_by_sort<'t>(input: &Path, bounds: &Bounds, avail: usize, threads: usize, tmp: &'t TempDir, plen: usize, trace: &Trace) -> Result<Flows<'t>> {
     // 1. Dissect; sort (flow key, index).
     let mut rd = PcapStream::open(input, avail / 4)?;
     let (f, header) = (rd.format, rd.header);
     let (lt, unit) = (f.linktype, f.ts_unit());
-    let mut s1 = Sorter::new(
-        tmp,
-        "flows",
-        KEY_LEN + 8,
-        bounds.cap(avail.saturating_sub(BATCH_MEM + RUN_WRITE_MEM)),
-    );
-    let (mut n, mut ts_split, mut t_min, mut t_max, mut data_bytes) =
-        (0u64, false, u64::MAX, 0u64, 0u64);
+    let mut s1 = Sorter::new(tmp, "flows", KEY_LEN + 8, bounds.cap(avail.saturating_sub(BATCH_MEM + RUN_WRITE_MEM)));
+    let (mut n, mut ts_split, mut t_min, mut t_max, mut data_bytes) = (0u64, false, u64::MAX, 0u64, 0u64);
     let mut batch = Vec::with_capacity(BATCH_BYTES + (64 << 10));
     let mut starts = Vec::new();
     loop {
@@ -1146,11 +924,7 @@ fn flows_by_sort<'t>(
     // The current flow: its key bytes, entry, first index and sort prefix
     // (service key, then first index).
     let mut cur: Option<(Vec<u8>, FlowEntry, u64, Vec<u8>)> = None;
-    let flush = |cur: &mut Option<(Vec<u8>, FlowEntry, u64, Vec<u8>)>,
-                 s3: &mut Sorter,
-                 s7: &mut Sorter,
-                 nflows: &mut usize|
-     -> Result<()> {
+    let flush = |cur: &mut Option<(Vec<u8>, FlowEntry, u64, Vec<u8>)>, s3: &mut Sorter, s7: &mut Sorter, nflows: &mut usize| -> Result<()> {
         if let Some((_, fe, first, _)) = cur.take() {
             s3.push(&first.to_be_bytes(), &encode_flow(&fe))?;
             if let Some(k) = &fe.key {
@@ -1164,21 +938,10 @@ fn flows_by_sort<'t>(
     };
     while let Some((k, v)) = it1.next_record()? {
         let i = be64(&k[KEY_LEN..]);
-        let (t, len, dir) = (
-            u64_at(v, 0),
-            u32::from_le_bytes(v[8..12].try_into().unwrap()) as u64,
-            v[12],
-        );
+        let (t, len, dir) = (u64_at(v, 0), u32::from_le_bytes(v[8..12].try_into().unwrap()) as u64, v[12]);
         if cur.as_ref().is_none_or(|c| c.0 != k[..KEY_LEN]) {
             flush(&mut cur, &mut s3, &mut s7, &mut nflows)?;
-            let fe = FlowEntry {
-                key: key_from(&k[..KEY_LEN]),
-                first_ts: t,
-                min_ts: t,
-                max_ts: t,
-                init_dir: dir,
-                ..Default::default()
-            };
+            let fe = FlowEntry { key: key_from(&k[..KEY_LEN]), first_ts: t, min_ts: t, max_ts: t, init_dir: dir, ..Default::default() };
             let mut prefix = service_key(&fe.key)[..plen].to_vec();
             prefix.extend_from_slice(&i.to_be_bytes());
             cur = Some((k[..KEY_LEN].to_vec(), fe, i, prefix));
@@ -1194,48 +957,22 @@ fn flows_by_sort<'t>(
     flush(&mut cur, &mut s3, &mut s7, &mut nflows)?;
     drop(it1);
     trace.phase("bounded: flows");
-    Ok(Flows {
-        format: f,
-        header,
-        trailer,
-        n,
-        ts_split,
-        t_min,
-        t_max,
-        data_bytes,
-        nflows,
-        s2,
-        s3: FlowRecords::Sorted(s3),
-        s7,
-    })
+    Ok(Flows { format: f, header, trailer, n, ts_split, t_min, t_max, data_bytes, nflows, s2, s3: FlowRecords::Sorted(s3), s7 })
 }
 
 /// Compress the capture at `input` into an archive written to `w`, within
 /// `bounds`: the same archive `compress` writes (see `Report::differs`).
-pub fn compress_file(
-    input: &Path,
-    opts: &Options,
-    bounds: &Bounds,
-    w: &mut dyn Write,
-) -> Result<Report> {
+pub fn compress_file(input: &Path, opts: &Options, bounds: &Bounds, w: &mut dyn Write) -> Result<Report> {
     let st = opts.strategy;
     // Service order sorts packets by their flow's service key, then as flow
     // order does: flow order is service order with an empty key.
     let services = st.order == PacketOrder::Services;
     let plen = if services { SVC_LEN } else { 0 };
-    ensure!(
-        st.block_size > 0,
-        "compressing within a memory bound needs blocks (--block-size > 0)"
-    );
+    ensure!(st.block_size > 0, "compressing within a memory bound needs blocks (--block-size > 0)");
     let avail = bounds.avail()?;
     // Also enough to decompress the result again, as verification does.
     let window_cap = window_cap(opts.header.codec).max(window_cap(opts.payload.codec));
-    let decode_floor = 4 * st.block_size
-        + (st.block_size / 64 + 1) * 128
-        + 2 * STORE_BLOCK
-        + window_cap
-        + (1 << 20)
-        + MIN_DECODE_SORT;
+    let decode_floor = 4 * st.block_size + (st.block_size / 64 + 1) * 128 + 2 * STORE_BLOCK + window_cap + (1 << 20) + MIN_DECODE_SORT;
     let floor = (job_mem(opts, st.block_size, 64) + MIN_SORT).max(decode_floor);
     ensure!(
         avail >= floor,
@@ -1250,50 +987,28 @@ pub fn compress_file(
 
     // 1–2. Every flow with its statistics, and each packet's flow: with a
     // hash table if the flows fit, otherwise with sorts.
-    let Flows {
-        format: f,
-        header,
-        trailer,
-        n,
-        ts_split,
-        t_min,
-        t_max,
-        data_bytes,
-        nflows,
-        s2,
-        s3,
-        s7,
-    } = match flows_by_table(input, bounds, avail, threads, &tmp, plen)? {
-        Some(fl) => {
-            trace.phase("bounded: flow table");
-            fl
-        }
-        None => {
-            trace.phase("bounded: flow table does not fit");
-            flows_by_sort(input, bounds, avail, threads, &tmp, plen, &trace)?
-        }
-    };
+    let Flows { format: f, header, trailer, n, ts_split, t_min, t_max, data_bytes, nflows, s2, s3, s7 } =
+        match flows_by_table(input, bounds, avail, threads, &tmp, plen)? {
+            Some(fl) => {
+                trace.phase("bounded: flow table");
+                fl
+            }
+            None => {
+                trace.phase("bounded: flow table does not fit");
+                flows_by_sort(input, bounds, avail, threads, &tmp, plen, &trace)?
+            }
+        };
 
     // 3. Every packet by (service key, first index of its flow, index).
     let mut it2 = s2.finish(bounds.cap(avail / 5))?;
-    let mut s5 = Sorter::new(
-        &tmp,
-        "packets",
-        plen + 16,
-        bounds.cap((avail - avail / 5).saturating_sub(RUN_WRITE_MEM + IO_BUF)),
-    );
+    let mut s5 = Sorter::new(&tmp, "packets", plen + 16, bounds.cap((avail - avail / 5).saturating_sub(RUN_WRITE_MEM + IO_BUF)));
     let mut rd = PcapStream::open(input, avail / 4)?;
     let mut rec = Vec::new();
     let mut key = Vec::with_capacity(plen + 16);
     for i in 0..n {
         rec.clear();
-        ensure!(
-            rd.next_record(&mut rec)?,
-            "the capture changed while it was compressed"
-        );
-        let (k, v) = it2
-            .next_record()?
-            .context("internal error: missing packet")?;
+        ensure!(rd.next_record(&mut rec)?, "the capture changed while it was compressed");
+        let (k, v) = it2.next_record()?.context("internal error: missing packet")?;
         debug_assert_eq!(be64(k), i);
         key.clear();
         key.extend_from_slice(v);
@@ -1312,12 +1027,7 @@ pub fn compress_file(
         // services: number the flows and write the index in first-index
         // order, then sort them by (service key, first index), each with
         // its flow id.
-        let mut sb = Sorter::new(
-            &tmp,
-            "services",
-            SVC_LEN + 8,
-            bounds.cap((avail * 3 / 10).saturating_sub(RUN_WRITE_MEM)),
-        );
+        let mut sb = Sorter::new(&tmp, "services", SVC_LEN + 8, bounds.cap((avail * 3 / 10).saturating_sub(RUN_WRITE_MEM)));
         let mut fid = 0u32;
         let mut val = Vec::new();
         while let Some((k, v)) = it3.next_record()? {
@@ -1337,12 +1047,7 @@ pub fn compress_file(
         trace.phase("bounded: service order");
     }
     // The block being cut and its zstd frame come out of the flow-id sort's share.
-    let mut s6 = Sorter::new(
-        &tmp,
-        "fids",
-        8,
-        bounds.cap((avail * 3 / 10).saturating_sub(2 * RUN_WRITE_MEM + st.block_size * 5 / 2)),
-    );
+    let mut s6 = Sorter::new(&tmp, "fids", 8, bounds.cap((avail * 3 / 10).saturating_sub(2 * RUN_WRITE_MEM + st.block_size * 5 / 2)));
     let tpath = tmp.file("blocks");
     let mut tw = BufWriter::with_capacity(IO_BUF, File::create(&tpath)?);
     let mut toff = 0u64;
@@ -1355,23 +1060,10 @@ pub fn compress_file(
     let mut cur_first = u64::MAX;
     let mut cur_flow = FlowEntry::default();
     let mut blk_flows: Option<Range<u32>> = None;
-    let mut end_block = |blk: &mut Vec<u8>,
-                         flows: Range<u32>,
-                         start: usize,
-                         pos: usize,
-                         tw: &mut BufWriter<File>,
-                         toff: &mut u64|
-     -> Result<()> {
+    let mut end_block = |blk: &mut Vec<u8>, flows: Range<u32>, start: usize, pos: usize, tw: &mut BufWriter<File>, toff: &mut u64| -> Result<()> {
         let c = zstd::bulk::compress(blk, 1)?;
         tw.write_all(&c)?;
-        spilled.push(SpilledBlock {
-            first_pos: start,
-            npkts: pos - start,
-            flows,
-            off: *toff,
-            clen: c.len(),
-            raw: blk.len(),
-        });
+        spilled.push(SpilledBlock { first_pos: start, npkts: pos - start, flows, off: *toff, clen: c.len(), raw: blk.len() });
         *toff += c.len() as u64;
         blk.clear();
         Ok(())
@@ -1395,17 +1087,9 @@ pub fn compress_file(
         }
         let pos_flow = rank as u32;
         let next_flow = (cur_flow.bytes + cur_flow.pkts * RECORD_HEADER_LEN as u64) as usize;
-        let cut =
-            (boundary && pos > start && acc + next_flow > st.block_size) || acc >= st.block_size;
+        let cut = (boundary && pos > start && acc + next_flow > st.block_size) || acc >= st.block_size;
         if cut {
-            end_block(
-                &mut blk,
-                blk_flows.take().unwrap(),
-                start,
-                pos,
-                &mut tw,
-                &mut toff,
-            )?;
+            end_block(&mut blk, blk_flows.take().unwrap(), start, pos, &mut tw, &mut toff)?;
             (start, acc) = (pos, 0);
         }
         blk_flows = Some(blk_flows.map_or(pos_flow..pos_flow + 1, |r| r.start..pos_flow + 1));
@@ -1417,14 +1101,7 @@ pub fn compress_file(
         pos += 1;
     }
     if pos > start {
-        end_block(
-            &mut blk,
-            blk_flows.take().unwrap(),
-            start,
-            pos,
-            &mut tw,
-            &mut toff,
-        )?;
+        end_block(&mut blk, blk_flows.take().unwrap(), start, pos, &mut tw, &mut toff)?;
     }
     drop((it5, it3, blk));
     tw.flush()?;
@@ -1520,10 +1197,7 @@ fn exact_dedup<'t>(
     for group in ids.chunks(threads) {
         let lists = par_map_chunked(group, threads, 1, |&b| -> Result<Vec<(u64, u32, u64)>> {
             let p = payload(b)?;
-            Ok(crate::dedup::chunks(&p, &gear)
-                .into_iter()
-                .map(|(o, l)| (crate::dedup::chunk_hash(&p[o..o + l]), l as u32, o as u64))
-                .collect())
+            Ok(crate::dedup::chunks(&p, &gear).into_iter().map(|(o, l)| (crate::dedup::chunk_hash(&p[o..o + l]), l as u32, o as u64)).collect())
         });
         for (&b, list) in group.iter().zip(lists) {
             for (h, l, o) in list? {
@@ -1569,10 +1243,7 @@ fn exact_dedup<'t>(
     let mut ys = Sorter::new(tmp, "candbytes", 24, share);
     let mut next = ci.next_record()?.map(|(k, v)| (k.to_vec(), v.to_vec()));
     for b in 0..nblocks {
-        if next
-            .as_ref()
-            .is_none_or(|(k, _)| u32::from_be_bytes(k[..4].try_into().unwrap()) as usize != b)
-        {
+        if next.as_ref().is_none_or(|(k, _)| u32::from_be_bytes(k[..4].try_into().unwrap()) as usize != b) {
             continue;
         }
         let p = payload(b)?;
@@ -1612,12 +1283,7 @@ fn exact_dedup<'t>(
         let vi = match variants.iter().position(|x| x.bytes == v) {
             Some(i) => i,
             None => {
-                variants.push(Variant {
-                    bytes: v.to_vec(),
-                    first: m,
-                    shared: false,
-                    held: Vec::new(),
-                });
+                variants.push(Variant { bytes: v.to_vec(), first: m, shared: false, held: Vec::new() });
                 variants.len() - 1
             }
         };
@@ -1646,11 +1312,7 @@ fn exact_dedup<'t>(
     let mut fi = fs.finish(bounds.cap(avail / 8))?;
     let mut ri = rs.finish(bounds.cap(avail / 8))?;
     let mut ms = Sorter::new(tmp, "removed", 12, share / 2);
-    let (mut store, mut lens, mut g_chunks) = (
-        SpillBuf::new(tmp, bounds.cap(avail / 20)),
-        SpillBuf::new(tmp, bounds.cap(avail / 40)),
-        SpillBuf::new(tmp, bounds.cap(avail / 40)),
-    );
+    let (mut store, mut lens, mut g_chunks) = (SpillBuf::new(tmp, bounds.cap(avail / 20)), SpillBuf::new(tmp, bounds.cap(avail / 40)), SpillBuf::new(tmp, bounds.cap(avail / 40)));
     let mut nchunks = 0usize;
     let mut rnext = ri.next_record()?.map(|(k, v)| (k.to_vec(), v.to_vec()));
     let mut b = Vec::new();
@@ -1674,38 +1336,11 @@ fn exact_dedup<'t>(
         }
     }
     drop((fi, ri));
-    Ok(ExactDedup {
-        store,
-        lens,
-        g_chunks,
-        nchunks,
-        removed: ms.finish(bounds.cap(avail / 8))?,
-    })
+    Ok(ExactDedup { store, lens, g_chunks, nchunks, removed: ms.finish(bounds.cap(avail / 8))? })
 }
 
 fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Report> {
-    let Prepared {
-        tmp,
-        opts,
-        bounds,
-        st,
-        format: f,
-        header,
-        n,
-        nflows,
-        trailer,
-        t_min,
-        t_max,
-        ts_split,
-        avg_pkt,
-        avail,
-        threads,
-        s6,
-        s7,
-        index,
-        tfile,
-        spilled,
-    } = p;
+    let Prepared { tmp, opts, bounds, st, format: f, header, n, nflows, trailer, t_min, t_max, ts_split, avg_pkt, avail, threads, s6, s7, index, tfile, spilled } = p;
     let (lt, unit) = (f.linktype, f.ts_unit());
 
     // The capture's address filter, built with the widest fingerprints
@@ -1746,10 +1381,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         let mut b = Vec::new();
         while let Some((_, v)) = it6.next_record()? {
             b.clear();
-            put_uvarint(
-                &mut b,
-                mtf.encode(u32::from_le_bytes(v[..4].try_into().unwrap())),
-            );
+            put_uvarint(&mut b, mtf.encode(u32::from_le_bytes(v[..4].try_into().unwrap())));
             g_fid.extend(&b)?;
         }
     }
@@ -1759,21 +1391,10 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
     let mut dd = if dedup_on {
         let payload = |b: usize| -> Result<Vec<u8>> {
             let raw = read_spilled(&tfile, &spilled[b])?;
-            Ok(payload_stream(
-                lt,
-                spilled_pkts(f, &raw).iter().map(|p| p.p),
-            ))
+            Ok(payload_stream(lt, spilled_pkts(f, &raw).iter().map(|p| p.p)))
         };
         let max_raw = spilled.iter().map(|b| b.raw).max().unwrap_or(0);
-        Some(exact_dedup(
-            tmp,
-            bounds,
-            avail,
-            threads,
-            3 * max_raw,
-            spilled.len(),
-            &payload,
-        )?)
+        Some(exact_dedup(tmp, bounds, avail, threads, 3 * max_raw, spilled.len(), &payload)?)
     } else {
         None
     };
@@ -1794,11 +1415,8 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         None => (Box::new(std::io::empty()), 0),
     };
     let fid_len = g_fid.len();
-    let globals: [(&str, Box<dyn Read>, u64); NGLOBAL] = [
-        ("flow-id column", Box::new(g_fid.reader()?), fid_len),
-        ("flow index", idx_r, idx_len),
-        ("dedup chunk lengths", chunks_r, chunks_len),
-    ];
+    let globals: [(&str, Box<dyn Read>, u64); NGLOBAL] =
+        [("flow-id column", Box::new(g_fid.reader()?), fid_len), ("flow index", idx_r, idx_len), ("dedup chunk lengths", chunks_r, chunks_len)];
     let hc = opts.header;
     let mut grefs = Vec::with_capacity(globals.len());
     let mut streamed = Vec::new();
@@ -1808,11 +1426,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         if need <= bounds.fit(avail) {
             let mut raw = Vec::with_capacity(len);
             r.read_to_end(&mut raw)?;
-            let c = if raw.is_empty() {
-                Vec::new()
-            } else {
-                compress_stream(hc.codec, &raw, hc.level)
-            };
+            let c = if raw.is_empty() { Vec::new() } else { compress_stream(hc.codec, &raw, hc.level) };
             let mut sr = out.put(&c)?;
             sr.raw = raw.len() as u64;
             grefs.push(sr);
@@ -1821,51 +1435,26 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
             // with the coder capped to the bound. Decodes the same; the bytes
             // differ from the unbounded archive's.
             let off = out.n;
-            let clen = compress_reader(
-                hc.codec,
-                hc.level,
-                &mut r,
-                len as u64,
-                &mut *out.w,
-                avail / 2,
-            )?;
+            let clen = compress_reader(hc.codec, hc.level, &mut r, len as u64, &mut *out.w, avail / 2)?;
             out.n += clen;
-            grefs.push(StreamRef {
-                off,
-                clen,
-                raw: len as u64,
-            });
+            grefs.push(StreamRef { off, clen, raw: len as u64 });
             streamed.push((name, limit_for(need)));
         }
     }
     trace.phase("bounded: global streams");
 
     // Blocks, in order, stripped by the exact dedup.
-    let cfg = BlockCfg {
-        format: f,
-        unit,
-        ts_split,
-        header: opts.header,
-        payload: opts.payload,
-        header_nice_len: opts.header_nice_len,
-    };
+    let cfg = BlockCfg { format: f, unit, ts_split, header: opts.header, payload: opts.payload, header_nice_len: opts.header_nice_len };
     let job = job_mem(opts, st.block_size, avg_pkt);
     // Alive next to the coders: the dedup removal list (read with avail/8),
     // the store's spill buffers and the address filter.
-    let held = if dedup_on {
-        avail / 8 + avail / 20 + avail / 20
-    } else {
-        0
-    } + full_filter.as_ref().map_or(0, AddrFilter::len_bytes);
+    let held = if dedup_on { avail / 8 + avail / 20 + avail / 20 } else { 0 } + full_filter.as_ref().map_or(0, AddrFilter::len_bytes);
     let jobs = (avail.saturating_sub(MIN_SORT + held) / job).clamp(1, threads);
     let outer = jobs.min(spilled.len()).max(1);
     let inner = (jobs / outer).max(1);
     let mut block_refs: Vec<Vec<StreamRef>> = Vec::with_capacity(spilled.len());
     let mut rnext = match dd.as_mut() {
-        Some(d) => d
-            .removed
-            .next_record()?
-            .map(|(k, v)| (k.to_vec(), v.to_vec())),
+        Some(d) => d.removed.next_record()?.map(|(k, v)| (k.to_vec(), v.to_vec())),
         None => None,
     };
     let ids: Vec<usize> = (0..spilled.len()).collect();
@@ -1877,40 +1466,21 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
                 if u32::from_be_bytes(k[..4].try_into().unwrap()) as usize != b {
                     break;
                 }
-                l.push((
-                    be64(&k[4..]) as usize,
-                    u32::from_le_bytes(v[..4].try_into().unwrap()),
-                    u32::from_le_bytes(v[4..8].try_into().unwrap()),
-                ));
-                rnext = dd
-                    .as_mut()
-                    .unwrap()
-                    .removed
-                    .next_record()?
-                    .map(|(k, v)| (k.to_vec(), v.to_vec()));
+                l.push((be64(&k[4..]) as usize, u32::from_le_bytes(v[..4].try_into().unwrap()), u32::from_le_bytes(v[4..8].try_into().unwrap())));
+                rnext = dd.as_mut().unwrap().removed.next_record()?.map(|(k, v)| (k.to_vec(), v.to_vec()));
             }
             lists.push(l);
         }
-        let built = par_map_chunked(
-            &(0..group.len()).collect::<Vec<_>>(),
-            outer,
-            1,
-            |&g| -> Result<_> {
-                let raw = read_spilled(&tfile, &spilled[group[g]])?;
-                let pkts = spilled_pkts(f, &raw);
-                let streams = build_block(&cfg, &pkts);
-                drop(pkts);
-                drop(raw);
-                let list = &lists[g];
-                let strip = move |pay: &[u8]| crate::dedup::strip_with(list, 0, pay);
-                Ok(pack_block(
-                    &cfg,
-                    streams,
-                    dedup_on.then_some(&strip as Strip),
-                    inner,
-                ))
-            },
-        );
+        let built = par_map_chunked(&(0..group.len()).collect::<Vec<_>>(), outer, 1, |&g| -> Result<_> {
+            let raw = read_spilled(&tfile, &spilled[group[g]])?;
+            let pkts = spilled_pkts(f, &raw);
+            let streams = build_block(&cfg, &pkts);
+            drop(pkts);
+            drop(raw);
+            let list = &lists[g];
+            let strip = move |pay: &[u8]| crate::dedup::strip_with(list, 0, pay);
+            Ok(pack_block(&cfg, streams, dedup_on.then_some(&strip as Strip), inner))
+        });
         for packed in built {
             let mut refs = Vec::new();
             for (raw, c) in packed? {
@@ -1926,25 +1496,14 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
     // The dedup store, in store blocks of about STORE_BLOCK bytes.
     let mut store_table: Vec<(Range<usize>, StreamRef)> = Vec::new();
     if let Some(d) = dd.take() {
-        let ExactDedup {
-            store,
-            lens,
-            nchunks,
-            removed,
-            ..
-        } = d;
+        let ExactDedup { store, lens, nchunks, removed, .. } = d;
         drop(removed);
         let (mut sr, mut lr) = (store.reader()?, lens.reader()?);
         let (mut first, mut acc, mut buf) = (0usize, 0usize, Vec::new());
         let mut pending: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
-        let flush = |pending: &mut Vec<(Range<usize>, Vec<u8>)>,
-                     out: &mut Out,
-                     table: &mut Vec<(Range<usize>, StreamRef)>|
-         -> Result<()> {
+        let flush = |pending: &mut Vec<(Range<usize>, Vec<u8>)>, out: &mut Out, table: &mut Vec<(Range<usize>, StreamRef)>| -> Result<()> {
             let pc = opts.payload;
-            let packed = par_map_chunked(pending, jobs, 1, |(_, b)| {
-                compress_stream(pc.codec, b, pc.level)
-            });
+            let packed = par_map_chunked(pending, jobs, 1, |(_, b)| compress_stream(pc.codec, b, pc.level));
             for ((r, b), c) in pending.drain(..).zip(packed) {
                 let mut s = out.put(&c)?;
                 s.raw = b.len() as u64;
@@ -1972,25 +1531,11 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
     }
     trace.phase("bounded: store");
 
-    let g_filter = full_filter.map_or_else(Vec::new, |full| {
-        addrfilter::fit_capture_filter(&full, out.n)
-    });
+    let g_filter = full_filter.map_or_else(Vec::new, |full| addrfilter::fit_capture_filter(&full, out.n));
     let addr_filter = !g_filter.is_empty();
-    let dir_blocks = spilled.iter().zip(block_refs).map(|(b, refs)| DirBlock {
-        first_pos: b.first_pos,
-        npkts: b.npkts,
-        flows: b.flows.clone(),
-        refs,
-    });
+    let dir_blocks = spilled.iter().zip(block_refs).map(|(b, refs)| DirBlock { first_pos: b.first_pos, npkts: b.npkts, flows: b.flows.clone(), refs });
     let mut dir = encode_directory(
-        &DirSummary {
-            t_min: if n == 0 { 0 } else { t_min },
-            t_max,
-            filter: &g_filter,
-            npackets: n as usize,
-            nflows,
-            trailer: &trailer,
-        },
+        &DirSummary { t_min: if n == 0 { 0 } else { t_min }, t_max, filter: &g_filter, npackets: n as usize, nflows, trailer: &trailer },
         &grefs,
         dir_blocks,
         dedup_on.then(|| store_table.into_iter()),
@@ -2004,20 +1549,9 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         differs.push(format!("written without the capture's address filter (too many addresses; -M {} would build it)", mib(need)));
     }
     for (name, need) in streamed {
-        differs.push(format!(
-            "the {name} was compressed in parts (-M {} compresses it in one piece)",
-            mib(need)
-        ));
+        differs.push(format!("the {name} was compressed in parts (-M {} compresses it in one piece)", mib(need)));
     }
-    Ok(Report {
-        packets: n as usize,
-        flows: nflows,
-        size: out.n,
-        blocks: spilled.len(),
-        jobs,
-        addr_filter,
-        differs,
-    })
+    Ok(Report { packets: n as usize, flows: nflows, size: out.n, blocks: spilled.len(), jobs, addr_filter, differs })
 }
 
 // ---------------------------------------------------------------------------
@@ -2053,11 +1587,7 @@ impl ChunkLookup for LocalStore {
     fn chunk(&self, id: u32) -> Result<&[u8]> {
         let id = id as usize;
         let k = self.blocks.partition_point(|b| b.0.end <= id);
-        let (r, offs, data) = self
-            .blocks
-            .get(k)
-            .filter(|b| b.0.contains(&id))
-            .context("dedup store block not loaded")?;
+        let (r, offs, data) = self.blocks.get(k).filter(|b| b.0.contains(&id)).context("dedup store block not loaded")?;
         let j = id - r.start;
         let end = offs.get(j + 1).copied().unwrap_or(data.len());
         data.get(offs[j]..end).context("corrupt dedup store")
@@ -2080,35 +1610,20 @@ impl StoreIndex {
             let v = read_uvarint(&mut r)?;
             let mut t = Vec::new();
             put_uvarint(&mut t, v);
-            remaining = remaining
-                .checked_sub(t.len() as u64)
-                .context("corrupt dedup chunk lengths")?;
+            remaining = remaining.checked_sub(t.len() as u64).context("corrupt dedup chunk lengths")?;
             all.push(u32::try_from(v)?);
         }
         let lens = ar
             .store
             .iter()
-            .map(|(chunks, _)| {
-                all.get(chunks.clone())
-                    .map(<[u32]>::to_vec)
-                    .context("corrupt dedup store table")
-            })
+            .map(|(chunks, _)| all.get(chunks.clone()).map(<[u32]>::to_vec).context("corrupt dedup store table"))
             .collect::<Result<_>>()?;
-        Ok(StoreIndex {
-            nchunks: all.len(),
-            lens,
-        })
+        Ok(StoreIndex { nchunks: all.len(), lens })
     }
 
     fn load(&self, ar: &Archive, b: &BlockRef) -> Result<LocalStore> {
-        let refs = decode_refs(
-            &ar.stream(b.streams.last().unwrap(), Side::Header)?,
-            self.nchunks,
-        )?;
-        let mut need: Vec<usize> = refs
-            .iter()
-            .map(|r| ar.store.partition_point(|(c, _)| c.end <= r.id as usize))
-            .collect();
+        let refs = decode_refs(&ar.stream(b.streams.last().unwrap(), Side::Header)?, self.nchunks)?;
+        let mut need: Vec<usize> = refs.iter().map(|r| ar.store.partition_point(|(c, _)| c.end <= r.id as usize)).collect();
         need.sort_unstable();
         need.dedup();
         let mut blocks = Vec::with_capacity(need.len());
@@ -2124,10 +1639,7 @@ impl StoreIndex {
             ensure!(o == data.len(), "corrupt dedup store");
             blocks.push((chunks.clone(), offs, data));
         }
-        Ok(LocalStore {
-            nchunks: self.nchunks,
-            blocks,
-        })
+        Ok(LocalStore { nchunks: self.nchunks, blocks })
     }
 }
 
@@ -2136,39 +1648,19 @@ impl StoreIndex {
 /// to decode its largest global stream (one decoder with that stream's
 /// window: xz dictionaries reach 64 MiB).
 fn decode_needs(ar: &Archive) -> (usize, usize) {
-    let max_raw = ar
-        .blocks
-        .iter()
-        .map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>())
-        .max()
-        .unwrap_or(0);
+    let max_raw = ar.blocks.iter().map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>()).max().unwrap_or(0);
     let max_pkts = ar.blocks.iter().map(|b| b.npkts).max().unwrap_or(0);
     let per_job = 4 * max_raw + max_pkts * 128 + 2 * STORE_BLOCK;
     let big = ar.globals.iter().map(|g| g.raw as usize).max().unwrap_or(0);
-    (
-        per_job,
-        big.max(4096)
-            .next_power_of_two()
-            .min(window_cap(ar.codec(Side::Header)))
-            + (1 << 20),
-    )
+    (per_job, big.max(4096).next_power_of_two().min(window_cap(ar.codec(Side::Header))) + (1 << 20))
 }
 
 /// Decompress the archive at `path` within `bounds`, passing the pcap (all
 /// packets, or those matching `filter`) to `sink` in order.
-pub fn decompress_file(
-    path: &Path,
-    bounds: &Bounds,
-    filter: Option<&Expr>,
-    threads: usize,
-    sink: &mut dyn FnMut(Part) -> Result<()>,
-) -> Result<ReadStats> {
+pub fn decompress_file(path: &Path, bounds: &Bounds, filter: Option<&Expr>, threads: usize, sink: &mut dyn FnMut(Part) -> Result<()>) -> Result<ReadStats> {
     let ar = Archive::open_file(path)?;
     let avail = bounds.avail()?;
-    let mut stats = ReadStats {
-        blocks_total: ar.blocks.len(),
-        ..Default::default()
-    };
+    let mut stats = ReadStats { blocks_total: ar.blocks.len(), ..Default::default() };
     if let Some(e) = filter
         && ar.summary.matches(e) == Match::None
     {
@@ -2255,11 +1747,7 @@ pub fn decompress_file(
         drop((order, ranks));
         order = by_rank.finish(bounds.cap(rest / 5))?;
     }
-    let store = if ar.has(F_DEDUP) {
-        Some(StoreIndex::open(&ar)?)
-    } else {
-        None
-    };
+    let store = if ar.has(F_DEDUP) { Some(StoreIndex::open(&ar)?) } else { None };
     let directional = filter.is_some_and(Expr::directional);
     let mut out = Sorter::new(&tmp, "out", 8, bounds.cap(rest * 2 / 5));
 
@@ -2285,12 +1773,7 @@ pub fn decompress_file(
         }
         let mut preps = Vec::with_capacity(group.len());
         for &(_, b) in group {
-            let mut p = Prep {
-                ctx: VecCtx(Vec::with_capacity(b.npkts)),
-                idx: Vec::with_capacity(b.npkts),
-                sel: Vec::with_capacity(b.npkts),
-                wanted: false,
-            };
+            let mut p = Prep { ctx: VecCtx(Vec::with_capacity(b.npkts)), idx: Vec::with_capacity(b.npkts), sel: Vec::with_capacity(b.npkts), wanted: false };
             for _ in 0..b.npkts {
                 let (k, _) = order.next_record()?.context("corrupt flow ids")?;
                 // The flow id in flow order, the service rank in service order.
@@ -2321,11 +1804,7 @@ pub fn decompress_file(
                 Some(s) => Some(s.load(&ar, b)?),
                 None => None,
             };
-            ar.decode_block(
-                b,
-                &preps[g].ctx,
-                local.as_ref().map(|s| s as &dyn ChunkLookup),
-            )
+            ar.decode_block(b, &preps[g].ctx, local.as_ref().map(|s| s as &dyn ChunkLookup))
         });
         for (&g, d) in jobs_list.iter().zip(decoded) {
             let d = d?;
@@ -2340,16 +1819,8 @@ pub fn decompress_file(
                 if let (Some(f), Some(e)) = (check, filter) {
                     let pk = ar.format.read_record_ref(rec).context("corrupt record")?.0;
                     // `src`/`dst` need the packet's direction.
-                    let dir = if f.key.is_some() && directional {
-                        dissect(ar.format.linktype, pk.data).dir
-                    } else {
-                        0
-                    };
-                    if !e.matches_packet(
-                        f,
-                        dir,
-                        ts_of(pk, unit).saturating_mul(1_000_000_000 / unit),
-                    ) {
+                    let dir = if f.key.is_some() && directional { dissect(ar.format.linktype, pk.data).dir } else { 0 };
+                    if !e.matches_packet(f, dir, ts_of(pk, unit).saturating_mul(1_000_000_000 / unit)) {
                         continue;
                     }
                 }
@@ -2374,10 +1845,7 @@ pub fn decompress_file(
 /// Whether the archive at `path` decompresses to exactly the file at
 /// `original`, compared as it is decoded, within `bounds`.
 pub fn verify_file(path: &Path, original: &Path, bounds: &Bounds, threads: usize) -> Result<bool> {
-    let mut r = BufReader::with_capacity(
-        IO_BUF,
-        File::open(original).with_context(|| format!("opening {}", original.display()))?,
-    );
+    let mut r = BufReader::with_capacity(IO_BUF, File::open(original).with_context(|| format!("opening {}", original.display()))?);
     let mut same = true;
     let mut buf = Vec::new();
     decompress_file(path, bounds, None, threads, &mut |part| {
@@ -2401,13 +1869,7 @@ pub fn verify_file(path: &Path, original: &Path, bounds: &Bounds, threads: usize
 /// after another) into one archive written to `w`, within `bounds`. As
 /// `archive::merge`: inputs must share a link type and timestamp unit, their
 /// trailers are dropped, and the result is TLS-stripped if any input is.
-pub fn merge_files(
-    inputs: &[PathBuf],
-    append: bool,
-    opts: &Options,
-    bounds: &Bounds,
-    w: &mut dyn Write,
-) -> Result<Report> {
+pub fn merge_files(inputs: &[PathBuf], append: bool, opts: &Options, bounds: &Bounds, w: &mut dyn Write) -> Result<Report> {
     ensure!(!inputs.is_empty(), "nothing to merge");
     let avail = bounds.avail()?;
     let mut tls = opts.tls_stripped;
@@ -2440,20 +1902,8 @@ pub fn merge_files(
     {
         let mut pw = BufWriter::with_capacity(IO_BUF, File::create(&merged)?);
         pw.write_all(&header)?;
-        let dec = Bounds {
-            limit: limit_for(dec_need),
-            tmp_parent: tmp.path().to_path_buf(),
-            sort_cap: bounds.sort_cap,
-            fit_cap: 0,
-        };
-        let mut by_time = (!append).then(|| {
-            Sorter::new(
-                &tmp,
-                "merge",
-                16,
-                bounds.cap((avail - dec_need).saturating_sub(RUN_WRITE_MEM)),
-            )
-        });
+        let dec = Bounds { limit: limit_for(dec_need), tmp_parent: tmp.path().to_path_buf(), sort_cap: bounds.sort_cap, fit_cap: 0 };
+        let mut by_time = (!append).then(|| Sorter::new(&tmp, "merge", 16, bounds.cap((avail - dec_need).saturating_sub(RUN_WRITE_MEM))));
         let mut rec = Vec::new();
         for (fi, p) in inputs.iter().enumerate() {
             let in_f = Archive::open_file(p)?.format;
@@ -2487,10 +1937,7 @@ pub fn merge_files(
         }
         pw.flush()?;
     }
-    let opts = Options {
-        tls_stripped: tls,
-        ..opts.clone()
-    };
+    let opts = Options { tls_stripped: tls, ..opts.clone() };
     let r = compress_file(&merged, &opts, bounds, w);
     drop(tmp);
     r
@@ -2505,11 +1952,7 @@ mod tests {
     #[test]
     fn index_writer_matches_encode_index() {
         let pcap = generate(Scenario::Mixed, 3, 10);
-        let dis: Vec<_> = pcap
-            .packets
-            .iter()
-            .map(|p| dissect(pcap.format.linktype, &p.data))
-            .collect();
+        let dis: Vec<_> = pcap.packets.iter().map(|p| dissect(pcap.format.linktype, &p.data)).collect();
         let (_, mut flows) = flow_table(&pcap, &dis);
         flows[3].min_ts -= 5;
         flows[7].max_ts += 9;
@@ -2531,29 +1974,11 @@ mod tests {
     #[test]
     fn flow_records_round_trip() {
         let pcap = generate(Scenario::Mixed, 4, 5);
-        let dis: Vec<_> = pcap
-            .packets
-            .iter()
-            .map(|p| dissect(pcap.format.linktype, &p.data))
-            .collect();
+        let dis: Vec<_> = pcap.packets.iter().map(|p| dissect(pcap.format.linktype, &p.data)).collect();
         let (_, flows) = flow_table(&pcap, &dis);
         for fe in &flows {
             let d = decode_flow(&encode_flow(fe));
-            assert_eq!(
-                (
-                    d.key, d.pkts, d.bytes, d.first_ts, d.last_ts, d.min_ts, d.max_ts, d.init_dir
-                ),
-                (
-                    fe.key,
-                    fe.pkts,
-                    fe.bytes,
-                    fe.first_ts,
-                    fe.last_ts,
-                    fe.min_ts,
-                    fe.max_ts,
-                    fe.init_dir
-                )
-            );
+            assert_eq!((d.key, d.pkts, d.bytes, d.first_ts, d.last_ts, d.min_ts, d.max_ts, d.init_dir), (fe.key, fe.pkts, fe.bytes, fe.first_ts, fe.last_ts, fe.min_ts, fe.max_ts, fe.init_dir));
         }
         assert_eq!(key_from(&key_bytes(&None)), None);
     }

@@ -3,11 +3,6 @@ name = "libpzip"
 description = "Flow-aware pcap compression: the .pz archive format, its transforms and filtered reads"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-repository.workspace = true
-readme.workspace = true
-keywords = ["pcap", "compression", "network", "packet-capture"]
-categories = ["compression", "network-programming", "encoding"]
 
 [dependencies]
 anyhow.workspace = true

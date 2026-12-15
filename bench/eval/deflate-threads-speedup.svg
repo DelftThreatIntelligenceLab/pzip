@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-label="deflate vs gzip vs xz: multi-threading speedup">
+<style>
+svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.bg { fill: #fcfcfb; } .ink { fill: #0b0b0b; } .ink2 { fill: #52514e; } .muted { fill: #898781; }
+.grid { stroke: #e1e0d9; stroke-width: 1; } .axis { stroke: #c3c2b7; stroke-width: 1; }
+.ring { stroke: #fcfcfb; } .gap { stroke: #fcfcfb; }
+.orig { fill: #898781; } .gz { fill: #2a78d6; } .xz { fill: #eb6834; } .pz { fill: #1baf7a; }
+.s-hdr { fill: #e87ba4; } .s-pay { fill: #008300; } .s-meta { fill: #6250d6; } .s-idx { fill: #e34948; }
+.hit { fill: transparent; } g.m:hover .hit { fill: rgba(11,11,11,0.06); }
+@media (prefers-color-scheme: dark) {
+  .bg { fill: #1a1a19; } .ink { fill: #f0efec; } .ink2 { fill: #c3c2b7; }
+  .grid { stroke: #2c2c2a; } .axis { stroke: #383835; } .ring, .gap { stroke: #1a1a19; }
+  .gz { fill: #3987e5; } .xz { fill: #d95926; } .pz { fill: #199e70; }
+  .s-hdr { fill: #d55181; } .s-pay { fill: #008300; } .s-meta { fill: #9085e9; } .s-idx { fill: #e66767; }
+  g.m:hover .hit { fill: rgba(255,255,255,0.08); }
+}
+</style>
+<rect class="bg" width="960" height="420" rx="8"/>
+<text class="ink" x="70" y="26" font-size="16" font-weight="600">deflate vs gzip vs xz: multi-threading speedup</text>
+<text class="ink2" x="70" y="46" font-size="12.5">relative to the same codec at 1 thread · aggregate over 7 captures · dashed = variant</text>
+<style>.ln-xz { stroke: #eb6834; } .ln-pz { stroke: #1baf7a; } .ln-gz { stroke: #2a78d6; } @media (prefers-color-scheme: dark) { .ln-xz { stroke: #d95926; } .ln-pz { stroke: #199e70; } .ln-gz { stroke: #3987e5; } } .ideal { stroke: #898781; }</style><line class="ln-gz" x1="70" x2="92" y1="64" y2="64" stroke-width="2"/><text class="ink2" x="98" y="68" font-size="12">pigz -6 -p N</text><line class="ln-pz" x1="194" x2="216" y1="64" y2="64" stroke-width="2" stroke-dasharray="7 5"/><text class="ink2" x="222" y="68" font-size="12">pzip -j N -c deflate -l 6</text><line class="ln-pz" x1="409" x2="431" y1="64" y2="64" stroke-width="2"/><text class="ink2" x="437" y="68" font-size="12">pzip -j N (xz)</text><line class="grid" x1="70.0" x2="405.0" y1="364.0" y2="364.0"/><text class="muted" x="62.0" y="368.0" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums">0×</text><line class="grid" x1="70.0" x2="405.0" y1="270.7" y2="270.7"/><text class="muted" x="62.0" y="274.7" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums">2×</text><line class="grid" x1="70.0" x2="405.0" y1="177.3" y2="177.3"/><text class="muted" x="62.0" y="181.3" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums">4×</text><line class="grid" x1="70.0" x2="405.0" y1="84.0" y2="84.0"/><text class="muted" x="62.0" y="88.0" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums">6×</text><text class="muted" x="70.0" y="380" font-size="11" text-anchor="middle">1</text><text class="muted" x="137.0" y="380" font-size="11" text-anchor="middle">2</text><text class="muted" x="271.0" y="380" font-size="11" text-anchor="middle">4</text><text class="muted" x="405.0" y="380" font-size="11" text-anchor="middle">6</text><text class="ink2" x="237.5" y="402" font-size="12" text-anchor="middle">compression: threads</text><line class="ideal" x1="70.0" y1="317.3" x2="405.0" y2="84.0" stroke-width="1" stroke-dasharray="2 4"/><text class="muted" x="401.0" y="78.0" font-size="11" text-anchor="end">ideal</text><polyline class="ln-gz" points="70.0,317.3 137.0,271.6 271.0,200.7 405.0,150.3" fill="none" stroke-width="2"/><g class="m"><title>pigz -6 -p N, 1 thread(s)
+compression: 1.00× speedup, 97.1 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="70.0" cy="317.3" r="10"/><circle class="gz ring" cx="70.0" cy="317.3" r="4" stroke-width="2"/></g><g class="m"><title>pigz -6 -p N, 2 thread(s)
+compression: 1.98× speedup, 192.3 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="137.0" cy="271.6" r="10"/><circle class="gz ring" cx="137.0" cy="271.6" r="4" stroke-width="2"/></g><g class="m"><title>pigz -6 -p N, 4 thread(s)
+compression: 3.50× speedup, 339.9 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="271.0" cy="200.7" r="10"/><circle class="gz ring" cx="271.0" cy="200.7" r="4" stroke-width="2"/></g><g class="m"><title>pigz -6 -p N, 6 thread(s)
+compression: 4.58× speedup, 444.7 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="405.0" cy="150.3" r="10"/><circle class="gz ring" cx="405.0" cy="150.3" r="4" stroke-width="2"/></g><polyline class="ln-pz" points="70.0,317.3 137.0,277.5 271.0,229.7 405.0,211.2" fill="none" stroke-width="2" stroke-dasharray="7 5"/><g class="m"><title>pzip -j N -c deflate -l 6, 1 thread(s)
+compression: 1.00× speedup, 134.2 MB/s
+peak memory 802 MB · output 343.2 MB</title><circle class="hit" cx="70.0" cy="317.3" r="10"/><circle class="pz ring" cx="70.0" cy="317.3" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N -c deflate -l 6, 2 thread(s)
+compression: 1.85× speedup, 248.8 MB/s
+peak memory 809 MB · output 343.2 MB</title><circle class="hit" cx="137.0" cy="277.5" r="10"/><circle class="pz ring" cx="137.0" cy="277.5" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N -c deflate -l 6, 4 thread(s)
+compression: 2.88× speedup, 386.2 MB/s
+peak memory 815 MB · output 343.2 MB</title><circle class="hit" cx="271.0" cy="229.7" r="10"/><circle class="pz ring" cx="271.0" cy="229.7" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N -c deflate -l 6, 6 thread(s)
+compression: 3.27× speedup, 439.5 MB/s
+peak memory 817 MB · output 343.2 MB</title><circle class="hit" cx="405.0" cy="211.2" r="10"/><circle class="pz ring" cx="405.0" cy="211.2" r="4" stroke-width="2"/></g><polyline class="ln-pz" points="70.0,317.3 137.0,278.0 271.0,223.3 405.0,197.5" fill="none" stroke-width="2"/><g class="m"><title>pzip -j N (xz), 1 thread(s)
+compression: 1.00× speedup, 14.9 MB/s
+peak memory 802 MB · output 326.1 MB</title><circle class="hit" cx="70.0" cy="317.3" r="10"/><circle class="pz ring" cx="70.0" cy="317.3" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N (xz), 2 thread(s)
+compression: 1.84× speedup, 27.6 MB/s
+peak memory 960 MB · output 326.1 MB</title><circle class="hit" cx="137.0" cy="278.0" r="10"/><circle class="pz ring" cx="137.0" cy="278.0" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N (xz), 4 thread(s)
+compression: 3.02× speedup, 45.1 MB/s
+peak memory 1250 MB · output 326.1 MB</title><circle class="hit" cx="271.0" cy="223.3" r="10"/><circle class="pz ring" cx="271.0" cy="223.3" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N (xz), 6 thread(s)
+compression: 3.57× speedup, 53.3 MB/s
+peak memory 1531 MB · output 326.1 MB</title><circle class="hit" cx="405.0" cy="197.5" r="10"/><circle class="pz ring" cx="405.0" cy="197.5" r="4" stroke-width="2"/></g><text class="ink2" x="413.0" y="154.3" font-size="11">pigz -6 4.6×</text><text class="ink2" x="413.0" y="201.5" font-size="11">pzip xz 3.6×</text><text class="ink2" x="413.0" y="215.2" font-size="11">pzip defl-6 3.3×</text><line class="grid" x1="523.0" x2="858.0" y1="364.0" y2="364.0"/><text class="muted" x="515.0" y="368.0" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums"></text><line class="grid" x1="523.0" x2="858.0" y1="270.7" y2="270.7"/><text class="muted" x="515.0" y="274.7" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums"></text><line class="grid" x1="523.0" x2="858.0" y1="177.3" y2="177.3"/><text class="muted" x="515.0" y="181.3" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums"></text><line class="grid" x1="523.0" x2="858.0" y1="84.0" y2="84.0"/><text class="muted" x="515.0" y="88.0" font-size="11" text-anchor="end" style="font-variant-numeric: tabular-nums"></text><text class="muted" x="523.0" y="380" font-size="11" text-anchor="middle">1</text><text class="muted" x="590.0" y="380" font-size="11" text-anchor="middle">2</text><text class="muted" x="724.0" y="380" font-size="11" text-anchor="middle">4</text><text class="muted" x="858.0" y="380" font-size="11" text-anchor="middle">6</text><text class="ink2" x="690.5" y="402" font-size="12" text-anchor="middle">decompression: threads</text><line class="ideal" x1="523.0" y1="317.3" x2="858.0" y2="84.0" stroke-width="1" stroke-dasharray="2 4"/><text class="muted" x="854.0" y="78.0" font-size="11" text-anchor="end">ideal</text><polyline class="ln-gz" points="523.0,317.3 590.0,320.7 724.0,320.6 858.0,321.6" fill="none" stroke-width="2"/><g class="m"><title>pigz -6 -p N, 1 thread(s)
+decompression: 1.00× speedup, 537.4 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="523.0" cy="317.3" r="10"/><circle class="gz ring" cx="523.0" cy="317.3" r="4" stroke-width="2"/></g><g class="m"><title>pigz -6 -p N, 2 thread(s)
+decompression: 0.93× speedup, 498.7 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="590.0" cy="320.7" r="10"/><circle class="gz ring" cx="590.0" cy="320.7" r="4" stroke-width="2"/></g><g class="m"><title>pigz -6 -p N, 4 thread(s)
+decompression: 0.93× speedup, 499.6 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="724.0" cy="320.6" r="10"/><circle class="gz ring" cx="724.0" cy="320.6" r="4" stroke-width="2"/></g><g class="m"><title>pigz -6 -p N, 6 thread(s)
+decompression: 0.91× speedup, 487.8 MB/s
+peak memory 12 MB · output 422.8 MB</title><circle class="hit" cx="858.0" cy="321.6" r="10"/><circle class="gz ring" cx="858.0" cy="321.6" r="4" stroke-width="2"/></g><polyline class="ln-pz" points="523.0,317.3 590.0,309.5 724.0,300.4 858.0,297.7" fill="none" stroke-width="2" stroke-dasharray="7 5"/><g class="m"><title>pzip -j N -c deflate -l 6, 1 thread(s)
+decompression: 1.00× speedup, 900.5 MB/s
+peak memory 462 MB · output 343.2 MB</title><circle class="hit" cx="523.0" cy="317.3" r="10"/><circle class="pz ring" cx="523.0" cy="317.3" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N -c deflate -l 6, 2 thread(s)
+decompression: 1.17× speedup, 1052.2 MB/s
+peak memory 491 MB · output 343.2 MB</title><circle class="hit" cx="590.0" cy="309.5" r="10"/><circle class="pz ring" cx="590.0" cy="309.5" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N -c deflate -l 6, 4 thread(s)
+decompression: 1.36× speedup, 1227.5 MB/s
+peak memory 497 MB · output 343.2 MB</title><circle class="hit" cx="724.0" cy="300.4" r="10"/><circle class="pz ring" cx="724.0" cy="300.4" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N -c deflate -l 6, 6 thread(s)
+decompression: 1.42× speedup, 1278.9 MB/s
+peak memory 529 MB · output 343.2 MB</title><circle class="hit" cx="858.0" cy="297.7" r="10"/><circle class="pz ring" cx="858.0" cy="297.7" r="4" stroke-width="2"/></g><polyline class="ln-pz" points="523.0,317.3 590.0,283.7 724.0,257.1 858.0,242.1" fill="none" stroke-width="2"/><g class="m"><title>pzip -j N (xz), 1 thread(s)
+decompression: 1.00× speedup, 180.0 MB/s
+peak memory 456 MB · output 326.1 MB</title><circle class="hit" cx="523.0" cy="317.3" r="10"/><circle class="pz ring" cx="523.0" cy="317.3" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N (xz), 2 thread(s)
+decompression: 1.72× speedup, 309.6 MB/s
+peak memory 500 MB · output 326.1 MB</title><circle class="hit" cx="590.0" cy="283.7" r="10"/><circle class="pz ring" cx="590.0" cy="283.7" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N (xz), 4 thread(s)
+decompression: 2.29× speedup, 412.4 MB/s
+peak memory 505 MB · output 326.1 MB</title><circle class="hit" cx="724.0" cy="257.1" r="10"/><circle class="pz ring" cx="724.0" cy="257.1" r="4" stroke-width="2"/></g><g class="m"><title>pzip -j N (xz), 6 thread(s)
+decompression: 2.61× speedup, 470.3 MB/s
+peak memory 531 MB · output 326.1 MB</title><circle class="hit" cx="858.0" cy="242.1" r="10"/><circle class="pz ring" cx="858.0" cy="242.1" r="4" stroke-width="2"/></g><text class="ink2" x="866.0" y="246.1" font-size="11">pzip xz 2.6×</text><text class="ink2" x="866.0" y="301.7" font-size="11">pzip defl-6 1.4×</text><text class="ink2" x="866.0" y="325.6" font-size="11">pigz -6 0.9×</text><text class="muted" x="62" y="76" font-size="11" text-anchor="end">speedup</text></svg>

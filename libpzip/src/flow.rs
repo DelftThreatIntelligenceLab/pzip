@@ -19,38 +19,11 @@ pub struct FlowKey {
 impl FlowKey {
     /// Build a canonical key; also returns the packet direction
     /// (0 = sent by endpoint `a`, 1 = sent by endpoint `b`).
-    pub fn new(
-        v6: bool,
-        proto: u8,
-        src: [u8; 16],
-        sp: u16,
-        dst: [u8; 16],
-        dp: u16,
-    ) -> (FlowKey, u8) {
+    pub fn new(v6: bool, proto: u8, src: [u8; 16], sp: u16, dst: [u8; 16], dp: u16) -> (FlowKey, u8) {
         if (src, sp) <= (dst, dp) {
-            (
-                FlowKey {
-                    v6,
-                    proto,
-                    a: src,
-                    pa: sp,
-                    b: dst,
-                    pb: dp,
-                },
-                0,
-            )
+            (FlowKey { v6, proto, a: src, pa: sp, b: dst, pb: dp }, 0)
         } else {
-            (
-                FlowKey {
-                    v6,
-                    proto,
-                    a: dst,
-                    pa: dp,
-                    b: src,
-                    pb: sp,
-                },
-                1,
-            )
+            (FlowKey { v6, proto, a: dst, pa: dp, b: src, pb: sp }, 1)
         }
     }
 
@@ -92,12 +65,6 @@ impl fmt::Display for FlowKey {
             (_, true) => format!("{ip}:{port}"),
             _ => ip.to_string(),
         };
-        write!(
-            f,
-            "{} {} <-> {}",
-            proto_name(self.proto),
-            fmt_ep(self.ip_a(), self.pa),
-            fmt_ep(self.ip_b(), self.pb)
-        )
+        write!(f, "{} {} <-> {}", proto_name(self.proto), fmt_ep(self.ip_a(), self.pa), fmt_ep(self.ip_b(), self.pb))
     }
 }
