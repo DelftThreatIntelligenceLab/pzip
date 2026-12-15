@@ -1,0 +1,115 @@
+name: Release
+
+# On a version tag (vX.Y.Z), build .deb packages for amd64 and arm64,
+# publish a GitHub release with both attached, then publish libpzip and
+# pzip-cli to crates.io.
+# Use an annotated tag: its subject line becomes the release title and the
+# rest of its message becomes the release description, e.g.
+#   git tag -a v0.2.0 -F notes.txt     # first line = title, rest = body
+#   git push origin v0.2.0
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Package (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          # Oldest supported runners, so the .deb's glibc requirement stays low.
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+
+
+      - name: Check tag matches crate version
+        id: version
+        run: |
+          version="$(ci/check-version.sh "$GITHUB_REF_NAME")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Build
+        run: cargo build -p pzip-cli --release --locked
+
+      - name: Build .deb
+        id: deb
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          deb="$(ci/build-deb.sh "$VERSION")"
+          echo "path=$deb" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: deb-${{ matrix.arch }}
+          path: ${{ steps.deb.outputs.path }}
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      # actions/checkout can leave an annotated tag as a lightweight one;
+      # re-fetch it so the tag message is available.
+      - name: Fetch tag object
+        run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: deb-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/publish-release.sh "$GITHUB_REF_NAME" dist/*.deb
+
+  crates:
+    name: Publish to crates.io
+    # Last: a crates.io version can never be replaced or deleted.
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    env:
+      # Trusted publishing can only be set up once a crate exists on
+      # crates.io, so the first release uses a CARGO_REGISTRY_TOKEN
+      # repository secret. Once both crates trust this workflow, delete the
+      # secret and the job authenticates through OIDC instead.
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Authenticate with crates.io (trusted publishing)
+        id: auth
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: ci/publish-crates.sh

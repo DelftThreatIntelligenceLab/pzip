@@ -43,7 +43,12 @@ fn groups(lens: &[usize]) -> Vec<(usize, Vec<usize>)> {
 /// Call `f(j)` for every output position, in order, with `j` the position of
 /// that byte in the row-major stream. `widths[g]` are the field widths of
 /// group `g`; `None` keeps whole rows.
-fn for_each_source(lens: &[usize], groups: &[(usize, Vec<usize>)], widths: Option<&[Vec<u32>]>, mut f: impl FnMut(usize)) {
+fn for_each_source(
+    lens: &[usize],
+    groups: &[(usize, Vec<usize>)],
+    widths: Option<&[Vec<u32>]>,
+    mut f: impl FnMut(usize),
+) {
     let mut start = Vec::with_capacity(lens.len());
     let mut o = 0;
     for &l in lens {
@@ -85,12 +90,35 @@ pub fn field_widths(dis: &Dissection, h: usize) -> Vec<u32> {
             b.extend([s, s + 4, s + 6, s + 7, s + 8, s + 24, s + 40]);
         } else {
             let s = a - 12;
-            b.extend([s, s + 1, s + 2, s + 4, s + 6, s + 8, s + 9, s + 10, s + 12, s + 16, s + 20]);
+            b.extend([
+                s,
+                s + 1,
+                s + 2,
+                s + 4,
+                s + 6,
+                s + 8,
+                s + 9,
+                s + 10,
+                s + 12,
+                s + 16,
+                s + 20,
+            ]);
         }
     }
     if let Some(t) = dis.tcp {
         let s = t.seq_off - 4;
-        b.extend([s, s + 2, s + 4, s + 8, s + 12, s + 13, s + 14, s + 16, s + 18, s + 20]);
+        b.extend([
+            s,
+            s + 2,
+            s + 4,
+            s + 8,
+            s + 12,
+            s + 13,
+            s + 14,
+            s + 16,
+            s + 18,
+            s + 20,
+        ]);
         if let Some(ts) = t.ts_off {
             b.extend([ts, ts + 4, ts + 8]);
         }
@@ -102,25 +130,40 @@ pub fn field_widths(dis: &Dissection, h: usize) -> Vec<u32> {
     b.sort_unstable();
     b.dedup();
     let mut prev = 0;
-    b.into_iter().map(|x| (x - std::mem::replace(&mut prev, x)) as u32).collect()
+    b.into_iter()
+        .map(|x| (x - std::mem::replace(&mut prev, x)) as u32)
+        .collect()
 }
 
 /// The header stream for rows `rows` (row-major, lengths `lens`), and for
 /// `pzip explain` the row-major position of every byte after the prefix.
 /// `widths(i)` gives the field widths of packet `i`'s header (used for the
 /// first packet of each length); `None` writes grouped rows (mode 0).
-pub fn encode(rows: &[u8], lens: &[usize], widths: Option<&dyn Fn(usize) -> Vec<u32>>) -> (Vec<u8>, usize, Vec<usize>) {
+pub fn encode(
+    rows: &[u8],
+    lens: &[usize],
+    widths: Option<&dyn Fn(usize) -> Vec<u32>>,
+) -> (Vec<u8>, usize, Vec<usize>) {
     let mut src = Vec::with_capacity(rows.len());
     let (out, prefix) = encode_impl(rows, lens, widths, Some(&mut src));
     (out, prefix, src)
 }
 
 /// As `encode`, returning only the header stream.
-pub fn encode_stream(rows: &[u8], lens: &[usize], widths: Option<&dyn Fn(usize) -> Vec<u32>>) -> Vec<u8> {
+pub fn encode_stream(
+    rows: &[u8],
+    lens: &[usize],
+    widths: Option<&dyn Fn(usize) -> Vec<u32>>,
+) -> Vec<u8> {
     encode_impl(rows, lens, widths, None).0
 }
 
-fn encode_impl(rows: &[u8], lens: &[usize], widths: Option<&dyn Fn(usize) -> Vec<u32>>, mut src: Option<&mut Vec<usize>>) -> (Vec<u8>, usize) {
+fn encode_impl(
+    rows: &[u8],
+    lens: &[usize],
+    widths: Option<&dyn Fn(usize) -> Vec<u32>>,
+    mut src: Option<&mut Vec<usize>>,
+) -> (Vec<u8>, usize) {
     let g = groups(lens);
     let mut out = vec![widths.is_some() as u8];
     let w: Option<Vec<Vec<u32>>> = widths.map(|wf| g.iter().map(|(_, m)| wf(m[0])).collect());
@@ -154,8 +197,13 @@ pub fn decode(stream: &[u8], lens: &[usize]) -> Result<Vec<u8>> {
         for (len, _) in &g {
             let n = r.usize()?;
             ensure!(n <= *len, "corrupt header field table");
-            let ws = (0..n).map(|_| Ok(u32::try_from(r.uvarint()?)?)).collect::<Result<Vec<u32>>>()?;
-            ensure!(ws.iter().map(|&x| x as usize).sum::<usize>() == *len, "corrupt header field table");
+            let ws = (0..n)
+                .map(|_| Ok(u32::try_from(r.uvarint()?)?))
+                .collect::<Result<Vec<u32>>>()?;
+            ensure!(
+                ws.iter().map(|&x| x as usize).sum::<usize>() == *len,
+                "corrupt header field table"
+            );
             w.push(ws);
         }
         Some(w)
@@ -182,15 +230,25 @@ mod tests {
     #[test]
     fn both_layouts_roundtrip() {
         let lens = [54, 66, 54, 0, 42, 66, 54, 3, 42];
-        let rows: Vec<u8> = (0..lens.iter().sum::<usize>()).map(|i| (i * 7 + i / 13) as u8).collect();
+        let rows: Vec<u8> = (0..lens.iter().sum::<usize>())
+            .map(|i| (i * 7 + i / 13) as u8)
+            .collect();
         let widths = |i: usize| -> Vec<u32> {
             let l = lens[i] as u32;
-            if l == 0 { vec![] } else { vec![l / 2, l - l / 2] }
+            if l == 0 {
+                vec![]
+            } else {
+                vec![l / 2, l - l / 2]
+            }
         };
         for w in [None, Some(&widths as &dyn Fn(usize) -> Vec<u32>)] {
             let (s, prefix, src) = encode(&rows, &lens, w);
             assert_eq!(s.len() - prefix, rows.len());
-            assert!(src.iter().enumerate().all(|(k, &j)| s[prefix + k] == rows[j]));
+            assert!(
+                src.iter()
+                    .enumerate()
+                    .all(|(k, &j)| s[prefix + k] == rows[j])
+            );
             assert_eq!(decode(&s, &lens).unwrap(), rows);
         }
         // Grouped rows: the 54-byte rows come first, then 66, then 0, 42, 3.
@@ -202,9 +260,15 @@ mod tests {
     #[test]
     fn corrupt_streams_are_rejected() {
         let lens = [4, 4];
-        assert!(decode(&[2, 0, 0, 0, 0, 0, 0, 0, 0], &lens).is_err(), "unknown mode");
+        assert!(
+            decode(&[2, 0, 0, 0, 0, 0, 0, 0, 0], &lens).is_err(),
+            "unknown mode"
+        );
         assert!(decode(&[0, 1, 2, 3], &lens).is_err(), "too short");
-        assert!(decode(&[1, 2, 1, 1, 1, 2, 3, 4, 5, 6, 7, 8], &lens).is_err(), "widths do not add up");
+        assert!(
+            decode(&[1, 2, 1, 1, 1, 2, 3, 4, 5, 6, 7, 8], &lens).is_err(),
+            "widths do not add up"
+        );
         assert!(decode(&[0], &[usize::MAX, 2]).is_err(), "length overflow");
     }
 }

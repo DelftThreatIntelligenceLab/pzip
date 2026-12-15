@@ -19,5 +19,4 @@ cargo run --release -p libpzip --example gen_corpus -- testdata 4
 All packets carry correct checksums, and the files include occasional
 retransmissions and reordering.
 
-Real captures are not committed. Put them in `bench/data/` (gitignored) and
-run `bench/prepare-corpus.sh`; see `bench/EXPERIMENTS.md`.
+Real captures are not committed.

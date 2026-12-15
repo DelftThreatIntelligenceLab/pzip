@@ -1,8 +1,7 @@
+/bench
 /target
-/bench/data
-/bench/corpus
-/bench/results
 *.pz
 __pycache__/
 .DS_Store
 /testdata/12
+/tools

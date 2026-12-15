@@ -81,7 +81,9 @@ pub fn search(
     let mut st = SearchStats::default();
     for path in archives {
         st.archives += 1;
-        let summary = std::fs::File::open(path).map_err(anyhow::Error::from).and_then(|mut f| read_summary(&mut f));
+        let summary = std::fs::File::open(path)
+            .map_err(anyhow::Error::from)
+            .and_then(|mut f| read_summary(&mut f));
         match summary {
             Err(err) => {
                 st.errors.push((path.clone(), err));
@@ -95,7 +97,10 @@ pub fn search(
             // nothing to check unless the packets are wanted.
             Ok(s) if depth == Depth::Exact && s.matches(e) == Match::All => {
                 st.ruled_in += 1;
-                on_hit(Hit { path: path.clone(), packets: None })?;
+                on_hit(Hit {
+                    path: path.clone(),
+                    packets: None,
+                })?;
                 continue;
             }
             Ok(_) => {}
@@ -114,7 +119,10 @@ pub fn search(
         });
         match found {
             Err(err) => st.errors.push((path.clone(), err)),
-            Ok(Some(packets)) => on_hit(Hit { path: path.clone(), packets })?,
+            Ok(Some(packets)) => on_hit(Hit {
+                path: path.clone(),
+                packets,
+            })?,
             Ok(None) => {}
         }
     }

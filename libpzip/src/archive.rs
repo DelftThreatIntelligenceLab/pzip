@@ -16,18 +16,21 @@
 //! blocks. The original order is restored from the flow-id column alone, so
 //! no permutation is stored.
 
-use crate::codec::{
-    Codec, Reader, Trace, compress as compress_stream, compress_headers, decompress as decompress_stream, par_map, par_map_chunked, par_map_largest_first,
-    put_ivarint, put_uvarint,
-};
 use crate::addrfilter::{self, AddrFilter};
+use crate::codec::{
+    Codec, Reader, Trace, compress as compress_stream, compress_headers,
+    decompress as decompress_stream, par_map, par_map_chunked, par_map_largest_first, put_ivarint,
+    put_uvarint,
+};
 use crate::dedup::{Ref, decode_refs, plan as dedup_plan, splice};
 use crate::delta::{DeltaCtx, addr_decode, addr_encode, checksum_decode, checksum_encode};
 use crate::dissect::{Dissection, dissect};
 use crate::filter::{Expr, FlowInfo, Match};
-use crate::hdrcol;
 use crate::flow::FlowKey;
-use crate::pcap::{Capture, Format, GLOBAL_HEADER_LEN, Packet, PacketRef, PcapFile, RECORD_HEADER_LEN};
+use crate::hdrcol;
+use crate::pcap::{
+    Capture, Format, GLOBAL_HEADER_LEN, Packet, PacketRef, PcapFile, RECORD_HEADER_LEN,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -86,7 +89,10 @@ pub struct Strategy {
 
 impl Default for Strategy {
     fn default() -> Self {
-        Strategy { order: PacketOrder::Flows, block_size: 16 << 20 }
+        Strategy {
+            order: PacketOrder::Flows,
+            block_size: 16 << 20,
+        }
     }
 }
 
@@ -109,10 +115,16 @@ pub struct Coder {
 
 impl Coder {
     pub const fn zstd(level: u32) -> Coder {
-        Coder { codec: Codec::Zstd, level }
+        Coder {
+            codec: Codec::Zstd,
+            level,
+        }
     }
     pub const fn xz(level: u32) -> Coder {
-        Coder { codec: Codec::Xz, level }
+        Coder {
+            codec: Codec::Xz,
+            level,
+        }
     }
 }
 
@@ -139,7 +151,15 @@ impl Default for Options {
     /// The `default` profile: zstd 9, flow order. zstd 9 is 22% faster than 12
     /// for 0.3% larger archives (bench/EXPERIMENTS.md, format v7).
     fn default() -> Self {
-        Options { strategy: Strategy::default(), header: Coder::zstd(9), payload: Coder::zstd(9), threads: 1, tls_stripped: false, header_nice_len: None, memory_limit: 0 }
+        Options {
+            strategy: Strategy::default(),
+            header: Coder::zstd(9),
+            payload: Coder::zstd(9),
+            threads: 1,
+            tls_stripped: false,
+            header_nice_len: None,
+            memory_limit: 0,
+        }
     }
 }
 
@@ -147,7 +167,11 @@ impl Options {
     /// The `ht` (high-throughput) profile: zstd 3, flow order. Below zstd 6 the
     /// rest of the pipeline dominates, so lower levels gain little speed.
     pub fn high_throughput() -> Options {
-        Options { header: Coder::zstd(3), payload: Coder::zstd(3), ..Options::default() }
+        Options {
+            header: Coder::zstd(3),
+            payload: Coder::zstd(3),
+            ..Options::default()
+        }
     }
 
     /// The `archive` profile, for the smallest archives: service order and
@@ -157,7 +181,10 @@ impl Options {
     /// synthetic mixed captures: 4.6% larger), so payloads use xz too.
     pub fn archive() -> Options {
         Options {
-            strategy: Strategy { order: PacketOrder::Services, ..Strategy::default() },
+            strategy: Strategy {
+                order: PacketOrder::Services,
+                ..Strategy::default()
+            },
             header: Coder::xz(6),
             payload: Coder::xz(6),
             header_nice_len: Some(128),
@@ -216,7 +243,14 @@ pub struct FlowEntry {
 impl FlowEntry {
     /// The flow as the filter sees it, for a file with timestamp unit `unit`.
     pub fn info(&self, unit: u64) -> FlowInfo {
-        FlowInfo { key: self.key, addrs_known: true, packets: self.pkts, bytes: self.bytes, start_ns: to_ns(self.min_ts, unit), end_ns: to_ns(self.max_ts, unit) }
+        FlowInfo {
+            key: self.key,
+            addrs_known: true,
+            packets: self.pkts,
+            bytes: self.bytes,
+            start_ns: to_ns(self.min_ts, unit),
+            end_ns: to_ns(self.max_ts, unit),
+        }
     }
 }
 
@@ -276,7 +310,12 @@ struct FlowTable {
 
 impl FlowTable {
     fn with_capacity(n: usize) -> FlowTable {
-        FlowTable { ids: hashbrown::HashTable::new(), hasher: std::hash::RandomState::new(), flows: Vec::new(), fid: Vec::with_capacity(n) }
+        FlowTable {
+            ids: hashbrown::HashTable::new(),
+            hasher: std::hash::RandomState::new(),
+            flows: Vec::new(),
+            fid: Vec::with_capacity(n),
+        }
     }
 
     fn push(&mut self, key: Option<FlowKey>, dir: u8, ts: u64, len: usize) {
@@ -286,7 +325,14 @@ impl FlowTable {
         let id = match ids.find(h, |&i| flows[i as usize].key == key) {
             Some(&i) => i,
             None => {
-                flows.push(FlowEntry { key, first_ts: ts, min_ts: ts, max_ts: ts, init_dir: dir, ..Default::default() });
+                flows.push(FlowEntry {
+                    key,
+                    first_ts: ts,
+                    min_ts: ts,
+                    max_ts: ts,
+                    init_dir: dir,
+                    ..Default::default()
+                });
                 let i = flows.len() as u32 - 1;
                 ids.insert_unique(h, i, |&j| hasher.hash_one(flows[j as usize].key));
                 i
@@ -310,7 +356,9 @@ impl FlowTable {
 /// The address hashes of every endpoint of `keys`, for the capture's address
 /// filter (`addrfilter::capture_filter`).
 pub(crate) fn addr_hashes<'k>(keys: impl Iterator<Item = &'k FlowKey>) -> Vec<u64> {
-    keys.flat_map(addrfilter::flow_keys).map(|k| addrfilter::key_hash(&k)).collect()
+    keys.flat_map(addrfilter::flow_keys)
+        .map(|k| addrfilter::key_hash(&k))
+        .collect()
 }
 
 /// Storage order: stable sort of packet indices by the position of their
@@ -341,7 +389,11 @@ pub(crate) fn sort_order(fid: &[u32], nflows: usize, rank: Option<&[u32]>) -> Ve
 pub(crate) fn service_rank(flows: &[FlowEntry]) -> Vec<u32> {
     let svc = |f: &FlowEntry| {
         f.key.map(|k| {
-            let (port, host) = if k.pb < k.pa { (k.pb, k.b) } else { (k.pa, k.a) };
+            let (port, host) = if k.pb < k.pa {
+                (k.pb, k.b)
+            } else {
+                (k.pa, k.a)
+            };
             (k.proto, port, k.v6, host)
         })
     };
@@ -384,7 +436,12 @@ impl FlowTs {
 
     fn decode(&mut self, fid: u32, v: u64, first_ts: u64) -> u64 {
         self.forget_others(fid);
-        let t = self.last.get(&fid).copied().unwrap_or(first_ts).wrapping_add(v);
+        let t = self
+            .last
+            .get(&fid)
+            .copied()
+            .unwrap_or(first_ts)
+            .wrapping_add(v);
         self.last.insert(fid, t);
         t
     }
@@ -394,7 +451,11 @@ impl FlowTs {
 /// caplen. Timestamps are coded per flow (see `FlowTs`), or with `ts_split`
 /// as second deltas and fractions. Each packet comes with its flow id and
 /// its flow's first timestamp.
-pub(crate) fn encode_meta<'p>(pkts: impl Iterator<Item = (PacketRef<'p>, u32, u64)>, ts_split: bool, unit: u64) -> [Vec<u8>; 3] {
+pub(crate) fn encode_meta<'p>(
+    pkts: impl Iterator<Item = (PacketRef<'p>, u32, u64)>,
+    ts_split: bool,
+    unit: u64,
+) -> [Vec<u8>; 3] {
     let (mut ts, mut cap, mut olen) = (Vec::new(), Vec::new(), Vec::new());
     let mut prev_sec = 0i64;
     let mut flow_ts = FlowTs::new();
@@ -413,10 +474,20 @@ pub(crate) fn encode_meta<'p>(pkts: impl Iterator<Item = (PacketRef<'p>, u32, u6
 }
 
 /// `flow(j)` gives packet `j`'s flow id and its flow's first timestamp.
-fn decode_meta([ts, cap, olen]: [&[u8]; 3], n: usize, ts_split: bool, unit: u64, flow: &dyn Fn(usize) -> Result<(u32, u64)>) -> Result<Columns> {
+fn decode_meta(
+    [ts, cap, olen]: [&[u8]; 3],
+    n: usize,
+    ts_split: bool,
+    unit: u64,
+    flow: &dyn Fn(usize) -> Result<(u32, u64)>,
+) -> Result<Columns> {
     let (mut rt, mut rc, mut ro) = (Reader::new(ts), Reader::new(cap), Reader::new(olen));
     let mut flow_ts = FlowTs::new();
-    let mut c = Columns { ts: Vec::with_capacity(n), caplen: Vec::with_capacity(n), orig_len: Vec::with_capacity(n) };
+    let mut c = Columns {
+        ts: Vec::with_capacity(n),
+        caplen: Vec::with_capacity(n),
+        orig_len: Vec::with_capacity(n),
+    };
     let mut sec = 0i64;
     for j in 0..n {
         if ts_split {
@@ -454,7 +525,11 @@ const FLOW_BATCH: usize = 1 << 16;
 /// [`crate::pcap::PcapView`]), dissections are not kept but recomputed in the
 /// block that needs them, each block is compressed as soon as it is built,
 /// and dedup rebuilds payload streams instead of holding all of them.
-pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(pcap: &C, opts: &Options, w: &mut W) -> Result<u64> {
+pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(
+    pcap: &C,
+    opts: &Options,
+    w: &mut W,
+) -> Result<u64> {
     let st = opts.strategy;
     let f = pcap.format();
     let lt = f.linktype;
@@ -495,14 +570,28 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(pcap: &C, opts: &Opti
 
     let ts_split = (0..n).any(|i| pcap.packet(i).ts_frac as u64 >= unit);
     let dedup_on = blocks.len() > 1;
-    let jobs = compress_jobs(opts, threads, n, flows.len(), blocks.iter().map(|r| r.len()).max().unwrap_or(0), pcap);
+    let jobs = compress_jobs(
+        opts,
+        threads,
+        n,
+        flows.len(),
+        blocks.iter().map(|r| r.len()).max().unwrap_or(0),
+        pcap,
+    );
     trace.phase("flows + order");
 
     // Long-range dedup: find cross-block repeats in the payload streams. The
     // transforms below only rewrite header bytes, so a block's payload stream
     // is the concatenated payloads of its packets, which can be rebuilt from
     // the capture whenever it is needed.
-    let block_payload = |b: usize| payload_stream(lt, order[blocks[b].clone()].iter().map(|&i| pcap.packet(i as usize)));
+    let block_payload = |b: usize| {
+        payload_stream(
+            lt,
+            order[blocks[b].clone()]
+                .iter()
+                .map(|&i| pcap.packet(i as usize)),
+        )
+    };
     let plan = dedup_on.then(|| dedup_plan(blocks.len(), jobs, block_payload));
     trace.phase("dedup plan");
 
@@ -512,11 +601,22 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(pcap: &C, opts: &Opti
     let outer = jobs.min(blocks.len()).max(1);
     let inner = (jobs / outer).max(1);
     let ids: Vec<usize> = (0..blocks.len()).collect();
-    let cfg = BlockCfg { format: f, unit, ts_split, header: opts.header, payload: opts.payload, header_nice_len: opts.header_nice_len };
+    let cfg = BlockCfg {
+        format: f,
+        unit,
+        ts_split,
+        header: opts.header,
+        payload: opts.payload,
+        header_nice_len: opts.header_nice_len,
+    };
     let block_streams: Vec<PackedBlock> = par_map_chunked(&ids, outer, 1, |&bi| {
         let pkts: Vec<BlockPkt> = order[blocks[bi].clone()]
             .iter()
-            .map(|&i| BlockPkt { p: pcap.packet(i as usize), fid: fid[i as usize], first_ts: flows[fid[i as usize] as usize].first_ts })
+            .map(|&i| BlockPkt {
+                p: pcap.packet(i as usize),
+                fid: fid[i as usize],
+                first_ts: flows[fid[i as usize] as usize].first_ts,
+            })
             .collect();
         let raw = build_block(&cfg, &pkts);
         drop(pkts);
@@ -552,35 +652,69 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(pcap: &C, opts: &Opti
 
     let globals: Vec<Vec<u8>> = vec![g_fid, g_index, g_chunks];
     let store_data = plan.as_ref().map_or(&[][..], |p| &p.store[..]);
-    let mut rest: Vec<(&[u8], Coder)> = globals.iter().map(|g| (g.as_slice(), opts.header)).collect();
-    rest.extend(store_blocks.iter().map(|(_, r)| (&store_data[r.clone()], opts.payload)));
-    let rest_packed = par_map_largest_first(&rest, jobs, |s| s.0.len(), |&(s, c)| if s.is_empty() { Vec::new() } else { compress_stream(c.codec, s, c.level) });
+    let mut rest: Vec<(&[u8], Coder)> = globals
+        .iter()
+        .map(|g| (g.as_slice(), opts.header))
+        .collect();
+    rest.extend(
+        store_blocks
+            .iter()
+            .map(|(_, r)| (&store_data[r.clone()], opts.payload)),
+    );
+    let rest_packed = par_map_largest_first(
+        &rest,
+        jobs,
+        |s| s.0.len(),
+        |&(s, c)| {
+            if s.is_empty() {
+                Vec::new()
+            } else {
+                compress_stream(c.codec, s, c.level)
+            }
+        },
+    );
     let rest_raw: Vec<u64> = rest.iter().map(|s| s.0.len() as u64).collect();
     drop(rest);
     drop(globals);
     trace.phase("globals + store");
     if trace.on() {
-        let total: u64 = rest_raw.iter().sum::<u64>() + block_streams.iter().flatten().map(|(r, _)| r).sum::<u64>();
+        let total: u64 = rest_raw.iter().sum::<u64>()
+            + block_streams.iter().flatten().map(|(r, _)| r).sum::<u64>();
         eprintln!("trace: {} blocks, {} raw stream bytes", blocks.len(), total);
     }
 
     // Streams in file order: globals, block streams, store blocks.
     let per_block = streams_per_block(flags);
-    let mut streams: Vec<(u64, &[u8])> = Vec::with_capacity(rest_packed.len() + blocks.len() * per_block);
-    streams.extend(rest_raw[..NGLOBAL].iter().copied().zip(rest_packed[..NGLOBAL].iter().map(Vec::as_slice)));
+    let mut streams: Vec<(u64, &[u8])> =
+        Vec::with_capacity(rest_packed.len() + blocks.len() * per_block);
+    streams.extend(
+        rest_raw[..NGLOBAL]
+            .iter()
+            .copied()
+            .zip(rest_packed[..NGLOBAL].iter().map(Vec::as_slice)),
+    );
     for b in &block_streams {
         debug_assert_eq!(b.len(), per_block);
         streams.extend(b.iter().map(|(r, c)| (*r, c.as_slice())));
     }
     let nstore_start = streams.len();
-    streams.extend(rest_raw[NGLOBAL..].iter().copied().zip(rest_packed[NGLOBAL..].iter().map(Vec::as_slice)));
+    streams.extend(
+        rest_raw[NGLOBAL..]
+            .iter()
+            .copied()
+            .zip(rest_packed[NGLOBAL..].iter().map(Vec::as_slice)),
+    );
 
     let head = encode_head(flags, pcap.header());
     w.write_all(&head)?;
     let mut written = head.len() as u64;
     let mut refs = Vec::with_capacity(streams.len());
     for &(raw, c) in &streams {
-        refs.push(StreamRef { off: written, clen: c.len() as u64, raw });
+        refs.push(StreamRef {
+            off: written,
+            clen: c.len() as u64,
+            raw,
+        });
         w.write_all(c)?;
         written += c.len() as u64;
     }
@@ -588,19 +722,37 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(pcap: &C, opts: &Opti
     // The summary (time span, address filter) comes first, so it can be
     // read without parsing (or even reading) the rest of the archive. The
     // filter is sized to the archive written so far.
-    let (t_min, t_max) = (0..n).map(|i| ts_ref(pcap.packet(i), unit)).fold((u64::MAX, 0), |(lo, hi), t| (lo.min(t), hi.max(t)));
-    let g_filter = addrfilter::capture_filter(addr_hashes(flows.iter().filter_map(|f| f.key.as_ref())), written);
+    let (t_min, t_max) = (0..n)
+        .map(|i| ts_ref(pcap.packet(i), unit))
+        .fold((u64::MAX, 0), |(lo, hi), t| (lo.min(t), hi.max(t)));
+    let g_filter = addrfilter::capture_filter(
+        addr_hashes(flows.iter().filter_map(|f| f.key.as_ref())),
+        written,
+    );
     // Flow positions in storage order: flow ids, or service ranks.
     let pos = |i: usize| rank.as_ref().map_or(fid[i], |r| r[fid[i] as usize]);
-    let dir_blocks = blocks.iter().zip(refs[NGLOBAL..nstore_start].chunks(per_block)).map(|(b, brefs)| DirBlock {
-        first_pos: b.start,
-        npkts: b.len(),
-        flows: pos(order[b.start] as usize)..pos(order[b.end - 1] as usize) + 1,
-        refs: brefs.to_vec(),
-    });
-    let dir_store = store_blocks.iter().zip(&refs[nstore_start..]).map(|((chunks, _), r)| (chunks.clone(), *r));
+    let dir_blocks = blocks
+        .iter()
+        .zip(refs[NGLOBAL..nstore_start].chunks(per_block))
+        .map(|(b, brefs)| DirBlock {
+            first_pos: b.start,
+            npkts: b.len(),
+            flows: pos(order[b.start] as usize)..pos(order[b.end - 1] as usize) + 1,
+            refs: brefs.to_vec(),
+        });
+    let dir_store = store_blocks
+        .iter()
+        .zip(&refs[nstore_start..])
+        .map(|((chunks, _), r)| (chunks.clone(), *r));
     let mut dir = encode_directory(
-        &DirSummary { t_min, t_max, filter: &g_filter, npackets: n, nflows: flows.len(), trailer: pcap.trailer() },
+        &DirSummary {
+            t_min,
+            t_max,
+            filter: &g_filter,
+            npackets: n,
+            nflows: flows.len(),
+            trailer: pcap.trailer(),
+        },
         &refs[..NGLOBAL],
         dir_blocks,
         (flags & F_DEDUP != 0).then_some(dir_store),
@@ -631,7 +783,10 @@ pub(crate) fn archive_flags(opts: &Options, ts_split: bool, dedup_on: bool) -> u
     set(opts.tls_stripped, F_TLS_STRIPPED);
     set(ts_split, F_TS_SPLIT);
     set(dedup_on, F_DEDUP);
-    set(opts.strategy.order == PacketOrder::Services, F_SERVICE_ORDER);
+    set(
+        opts.strategy.order == PacketOrder::Services,
+        F_SERVICE_ORDER,
+    );
     set(opts.header.codec == Codec::Xz, F_HEADER_XZ);
     set(opts.payload.codec == Codec::Xz, F_PAYLOAD_XZ);
     flags
@@ -707,11 +862,20 @@ pub(crate) fn encode_directory(
 /// even when memory-mapped), packet offsets, flow ids, storage order, the
 /// flow table and the archive (estimated at half the input). Each job then
 /// takes its coder state plus about four times the stream it works on.
-fn compress_jobs<C: Capture + ?Sized>(opts: &Options, threads: usize, n: usize, nflows: usize, max_block_pkts: usize, pcap: &C) -> usize {
+fn compress_jobs<C: Capture + ?Sized>(
+    opts: &Options,
+    threads: usize,
+    n: usize,
+    nflows: usize,
+    max_block_pkts: usize,
+    pcap: &C,
+) -> usize {
     if opts.memory_limit == 0 {
         return threads;
     }
-    let input: usize = (0..n).map(|i| pcap.packet(i).data.len() + RECORD_HEADER_LEN).sum();
+    let input: usize = (0..n)
+        .map(|i| pcap.packet(i).data.len() + RECORD_HEADER_LEN)
+        .sum();
     let fixed = input + n * 24 + nflows * std::mem::size_of::<FlowEntry>() + input / 2;
     let avg = input / n.max(1);
     let stream = (opts.strategy.block_size.max(1)).min(max_block_pkts * avg.max(1));
@@ -766,10 +930,16 @@ pub(crate) fn build_block(cfg: &BlockCfg, pkts: &[BlockPkt]) -> Vec<Vec<u8>> {
         ctx.encode(&mut buf, &dis);
         addr_encode(&mut buf, &dis);
         let h = dis.hdr_len.min(buf.len());
-        debug_assert_eq!(&buf[h..], &p.data[h..], "transforms must not touch payload bytes");
+        debug_assert_eq!(
+            &buf[h..],
+            &p.data[h..],
+            "transforms must not touch payload bytes"
+        );
         put_uvarint(&mut lens, h as u64);
         hlens.push(h);
-        widths.entry(h).or_insert_with(|| hdrcol::field_widths(&dis, h));
+        widths
+            .entry(h)
+            .or_insert_with(|| hdrcol::field_widths(&dis, h));
         hdrs.extend_from_slice(&buf[..h]);
         pays.extend_from_slice(&buf[h..]);
     }
@@ -792,7 +962,10 @@ pub(crate) fn build_block(cfg: &BlockCfg, pkts: &[BlockPkt]) -> Vec<Vec<u8>> {
 /// The payload stream of a block: every packet's bytes after its header, in
 /// storage order. Equals `build_block`'s payload stream: the transforms only
 /// rewrite header bytes.
-pub(crate) fn payload_stream<'p>(linktype: u32, pkts: impl Iterator<Item = PacketRef<'p>>) -> Vec<u8> {
+pub(crate) fn payload_stream<'p>(
+    linktype: u32,
+    pkts: impl Iterator<Item = PacketRef<'p>>,
+) -> Vec<u8> {
     let mut v = Vec::new();
     for p in pkts {
         let h = dissect(linktype, p.data).hdr_len.min(p.data.len());
@@ -811,28 +984,38 @@ pub(crate) type Strip<'s> = &'s (dyn Fn(&[u8]) -> (Vec<u8>, Vec<u8>) + Sync);
 /// Compress a block's streams (from `build_block`), first moving its shared
 /// payload chunks out with `strip`. Returns (raw length, compressed bytes)
 /// per stream, in file order.
-pub(crate) fn pack_block(cfg: &BlockCfg, mut raw: Vec<Vec<u8>>, strip: Option<Strip>, threads: usize) -> PackedBlock {
+pub(crate) fn pack_block(
+    cfg: &BlockCfg,
+    mut raw: Vec<Vec<u8>>,
+    strip: Option<Strip>,
+    threads: usize,
+) -> PackedBlock {
     if let Some(strip) = strip {
         let (stripped, refs) = strip(&raw[2]);
         raw[2] = stripped;
         raw.push(refs);
     }
     let jobs: Vec<usize> = (0..raw.len()).collect();
-    let packed = par_map_largest_first(&jobs, threads, |&i| raw[i].len(), |&i| {
-        let s = &raw[i];
-        let (h, p) = (cfg.header, cfg.payload);
-        let mut c = if s.is_empty() {
-            Vec::new()
-        } else if i == 1 {
-            compress_headers(h.codec, s, h.level, cfg.header_nice_len)
-        } else if i == 2 {
-            compress_stream(p.codec, s, p.level)
-        } else {
-            compress_stream(h.codec, s, h.level)
-        };
-        c.shrink_to_fit();
-        c
-    });
+    let packed = par_map_largest_first(
+        &jobs,
+        threads,
+        |&i| raw[i].len(),
+        |&i| {
+            let s = &raw[i];
+            let (h, p) = (cfg.header, cfg.payload);
+            let mut c = if s.is_empty() {
+                Vec::new()
+            } else if i == 1 {
+                compress_headers(h.codec, s, h.level, cfg.header_nice_len)
+            } else if i == 2 {
+                compress_stream(p.codec, s, p.level)
+            } else {
+                compress_stream(h.codec, s, h.level)
+            };
+            c.shrink_to_fit();
+            c
+        },
+    );
     raw.iter().map(|s| s.len() as u64).zip(packed).collect()
 }
 
@@ -922,7 +1105,11 @@ pub(crate) fn encode_index(flows: &[FlowEntry]) -> Vec<u8> {
                 sec[0].push(if k.v6 { 6 } else { 4 } | if swap { 0x80 } else { 0 });
                 sec[0].push(k.proto);
                 let w = if k.v6 { 16 } else { 4 };
-                let ((ia, ip), (ra, rp)) = if swap { ((k.b, k.pb), (k.a, k.pa)) } else { ((k.a, k.pa), (k.b, k.pb)) };
+                let ((ia, ip), (ra, rp)) = if swap {
+                    ((k.b, k.pb), (k.a, k.pa))
+                } else {
+                    ((k.a, k.pa), (k.b, k.pb))
+                };
                 sec[1].extend_from_slice(&ia[..w]);
                 sec[2].extend_from_slice(&ra[..w]);
                 sec[3].extend_from_slice(&ip.to_be_bytes());
@@ -946,7 +1133,10 @@ pub(crate) fn encode_index(flows: &[FlowEntry]) -> Vec<u8> {
 fn decode_index(raw: &[u8], nflows: usize) -> Result<Vec<FlowEntry>> {
     let mut r = Reader::new(raw);
     let lens = (0..9).map(|_| r.usize()).collect::<Result<Vec<_>>>()?;
-    let mut sec: Vec<Reader> = lens.iter().map(|&n| r.bytes(n).map(Reader::new)).collect::<Result<_>>()?;
+    let mut sec: Vec<Reader> = lens
+        .iter()
+        .map(|&n| r.bytes(n).map(Reader::new))
+        .collect::<Result<_>>()?;
     sec.push(Reader::new(r.rest()));
     let mut flows = Vec::with_capacity(nflows);
     let mut prev_first = 0i64;
@@ -964,7 +1154,25 @@ fn decode_index(raw: &[u8], nflows: usize) -> Result<Vec<FlowEntry>> {
                 b[..w].copy_from_slice(sec[2].bytes(w)?);
                 let pa = u16::from_be_bytes(sec[3].bytes(2)?.try_into()?);
                 let pb = u16::from_be_bytes(sec[4].bytes(2)?.try_into()?);
-                Some(if init_dir == 1 { FlowKey { v6, proto, a: b, pa: pb, b: a, pb: pa } } else { FlowKey { v6, proto, a, pa, b, pb } })
+                Some(if init_dir == 1 {
+                    FlowKey {
+                        v6,
+                        proto,
+                        a: b,
+                        pa: pb,
+                        b: a,
+                        pb: pa,
+                    }
+                } else {
+                    FlowKey {
+                        v6,
+                        proto,
+                        a,
+                        pa,
+                        b,
+                        pb,
+                    }
+                })
             }
             _ => bail!("corrupt flow index"),
         };
@@ -974,14 +1182,32 @@ fn decode_index(raw: &[u8], nflows: usize) -> Result<Vec<FlowEntry>> {
         let first_ts = prev_first as u64;
         let last_ts = (prev_first + sec[8].ivarint()?) as u64;
         let (min_ts, max_ts) = (first_ts, last_ts);
-        flows.push(FlowEntry { key, pkts, bytes, first_ts, last_ts, min_ts, max_ts, init_dir });
+        flows.push(FlowEntry {
+            key,
+            pkts,
+            bytes,
+            first_ts,
+            last_ts,
+            min_ts,
+            max_ts,
+            init_dir,
+        });
     }
     let mut next = 0u64;
     while !sec[9].is_empty() {
-        let id = next.checked_add(sec[9].uvarint()?).filter(|&id| id < nflows as u64).context("corrupt flow index exceptions")?;
+        let id = next
+            .checked_add(sec[9].uvarint()?)
+            .filter(|&id| id < nflows as u64)
+            .context("corrupt flow index exceptions")?;
         let fe = &mut flows[id as usize];
-        fe.min_ts = fe.first_ts.checked_sub(sec[9].uvarint()?).context("corrupt flow index exceptions")?;
-        fe.max_ts = fe.last_ts.checked_add(sec[9].uvarint()?).context("corrupt flow index exceptions")?;
+        fe.min_ts = fe
+            .first_ts
+            .checked_sub(sec[9].uvarint()?)
+            .context("corrupt flow index exceptions")?;
+        fe.max_ts = fe
+            .last_ts
+            .checked_add(sec[9].uvarint()?)
+            .context("corrupt flow index exceptions")?;
         next = id + 1;
     }
     Ok(flows)
@@ -1012,8 +1238,12 @@ impl StoreView {
 
     fn chunk(&self, id: u32) -> Result<&[u8]> {
         let (blk, off) = self.loc[id as usize];
-        let data = self.loaded.get(&blk).context("dedup store block not loaded")?;
-        data.get(off..off + self.lens[id as usize]).context("corrupt dedup store")
+        let data = self
+            .loaded
+            .get(&blk)
+            .context("dedup store block not loaded")?;
+        data.get(off..off + self.lens[id as usize])
+            .context("corrupt dedup store")
     }
 }
 
@@ -1095,7 +1325,10 @@ impl ArchiveSrc<'_> {
     }
 
     fn read(&self, off: u64, len: usize) -> Result<std::borrow::Cow<'_, [u8]>> {
-        let end = off.checked_add(len as u64).filter(|&e| e <= self.len()).context("read past the end of the archive")?;
+        let end = off
+            .checked_add(len as u64)
+            .filter(|&e| e <= self.len())
+            .context("read past the end of the archive")?;
         match self {
             ArchiveSrc::Mem(d) => Ok(std::borrow::Cow::Borrowed(&d[off as usize..end as usize])),
             ArchiveSrc::File { f, .. } => {
@@ -1189,7 +1422,10 @@ impl<'a> Archive<'a> {
         let header: [u8; GLOBAL_HEADER_LEN] = h[7..head].try_into().unwrap();
         let format = Format::parse(&header)?;
         let dir_off = u64::from_le_bytes(ft[..8].try_into().unwrap()) as usize;
-        ensure!(dir_off >= head && dir_off <= foot, "corrupt directory offset");
+        ensure!(
+            dir_off >= head && dir_off <= foot,
+            "corrupt directory offset"
+        );
         drop((h, ft));
         let dir = src.read(dir_off as u64, foot - dir_off)?.into_owned();
         let mut r = Reader::new(&dir);
@@ -1199,8 +1435,17 @@ impl<'a> Archive<'a> {
         let tl = r.usize()?;
         let trailer = r.bytes(tl)?.to_vec();
         let read_ref = |r: &mut Reader| -> Result<StreamRef> {
-            let s = StreamRef { off: r.uvarint()?, clen: r.uvarint()?, raw: r.uvarint()? };
-            ensure!(s.off.checked_add(s.clen).is_some_and(|e| e <= dir_off as u64), "corrupt stream reference");
+            let s = StreamRef {
+                off: r.uvarint()?,
+                clen: r.uvarint()?,
+                raw: r.uvarint()?,
+            };
+            ensure!(
+                s.off
+                    .checked_add(s.clen)
+                    .is_some_and(|e| e <= dir_off as u64),
+                "corrupt stream reference"
+            );
             Ok(s)
         };
         let mut globals = [StreamRef::default(); NGLOBAL];
@@ -1214,9 +1459,19 @@ impl<'a> Archive<'a> {
             let first_pos = r.usize()?;
             let npkts = r.usize()?;
             let flows = r.uvarint()? as u32..r.uvarint()? as u32;
-            ensure!(first_pos.checked_add(npkts).is_some_and(|e| e <= npackets), "corrupt block table");
-            let streams = (0..per_block).map(|_| read_ref(&mut r)).collect::<Result<_>>()?;
-            blocks.push(BlockRef { first_pos, npkts, flows, streams });
+            ensure!(
+                first_pos.checked_add(npkts).is_some_and(|e| e <= npackets),
+                "corrupt block table"
+            );
+            let streams = (0..per_block)
+                .map(|_| read_ref(&mut r))
+                .collect::<Result<_>>()?;
+            blocks.push(BlockRef {
+                first_pos,
+                npkts,
+                flows,
+                streams,
+            });
         }
         let mut store = Vec::new();
         if flags & F_DEDUP != 0 {
@@ -1226,18 +1481,42 @@ impl<'a> Archive<'a> {
                 store.push((first..first + n, read_ref(&mut r)?));
             }
         }
-        Ok(Archive { src, flags, header, format, npackets, nflows, trailer, globals, blocks, store, dir_len: foot - dir_off, summary })
+        Ok(Archive {
+            src,
+            flags,
+            header,
+            format,
+            npackets,
+            nflows,
+            trailer,
+            globals,
+            blocks,
+            store,
+            dir_len: foot - dir_off,
+            summary,
+        })
     }
 
     /// A reader of the decompressed bytes of stream `s` of `side`, for
     /// streams too large to decompress into memory at once.
-    pub(crate) fn stream_reader(&self, s: &StreamRef, side: Side) -> Result<Box<dyn std::io::Read + '_>> {
+    pub(crate) fn stream_reader(
+        &self,
+        s: &StreamRef,
+        side: Side,
+    ) -> Result<Box<dyn std::io::Read + '_>> {
         if s.clen == 0 {
             ensure!(s.raw == 0, "corrupt empty stream");
             return Ok(Box::new(std::io::empty()));
         }
-        let r = RangeReader { src: &self.src, off: s.off, end: s.off + s.clen };
-        Ok(Box::new(std::io::Read::take(crate::codec::decompress_reader(self.codec(side), r)?, s.raw)))
+        let r = RangeReader {
+            src: &self.src,
+            off: s.off,
+            end: s.off + s.clen,
+        };
+        Ok(Box::new(std::io::Read::take(
+            crate::codec::decompress_reader(self.codec(side), r)?,
+            s.raw,
+        )))
     }
 
     pub(crate) fn stream(&self, s: &StreamRef, side: Side) -> Result<Vec<u8>> {
@@ -1275,14 +1554,21 @@ impl<'a> Archive<'a> {
             return Ok(Some(false));
         }
         if exact {
-            let hit = self.flows()?.iter().filter_map(|f| f.key).any(|k| k.ip_a() == ip || k.ip_b() == ip);
+            let hit = self
+                .flows()?
+                .iter()
+                .filter_map(|f| f.key)
+                .any(|k| k.ip_a() == ip || k.ip_b() == ip);
             return Ok(Some(hit));
         }
         Ok(self.summary.addr_filter.is_some().then_some(true))
     }
 
     pub fn flows(&self) -> Result<Vec<FlowEntry>> {
-        decode_index(&self.stream(&self.globals[G_INDEX], Side::Header)?, self.nflows)
+        decode_index(
+            &self.stream(&self.globals[G_INDEX], Side::Header)?,
+            self.nflows,
+        )
     }
 
     fn flow_ids(&self) -> Result<Vec<u32>> {
@@ -1307,20 +1593,38 @@ impl<'a> Archive<'a> {
             let f = ctx.flow(j)?;
             Ok((f.0, f.2))
         };
-        decode_meta([ts, cap, r.rest()], n, self.has(F_TS_SPLIT), self.format.ts_unit(), &flow)
+        decode_meta(
+            [ts, cap, r.rest()],
+            n,
+            self.has(F_TS_SPLIT),
+            self.format.ts_unit(),
+            &flow,
+        )
     }
 
     /// Decode block `b` into its pcap records (in storage order, as they
     /// appear in a pcap file) and the start of each record in that buffer.
-    pub(crate) fn decode_block(&self, b: &BlockRef, pctx: &dyn BlockCtx, store: Option<&dyn ChunkLookup>) -> Result<DecodedBlock> {
-        let mut streams = b.streams.iter().enumerate().map(|(i, s)| self.stream(s, block_stream_side(i))).collect::<Result<Vec<_>>>()?;
+    pub(crate) fn decode_block(
+        &self,
+        b: &BlockRef,
+        pctx: &dyn BlockCtx,
+        store: Option<&dyn ChunkLookup>,
+    ) -> Result<DecodedBlock> {
+        let mut streams = b
+            .streams
+            .iter()
+            .enumerate()
+            .map(|(i, s)| self.stream(s, block_stream_side(i)))
+            .collect::<Result<Vec<_>>>()?;
         if let Some(store) = store {
             let refs = decode_refs(streams.last().unwrap(), store.nchunks())?;
             streams[2] = splice(&streams[2], &refs, |id| store.chunk(id))?;
         }
         let hlens = {
             let mut r = Reader::new(&streams[0]);
-            (0..b.npkts).map(|_| r.usize()).collect::<Result<Vec<_>>>()?
+            (0..b.npkts)
+                .map(|_| r.usize())
+                .collect::<Result<Vec<_>>>()?
         };
         streams[1] = hdrcol::decode(&streams[1], &hlens)?;
         let f = self.format;
@@ -1348,7 +1652,11 @@ impl<'a> Archive<'a> {
             ctx.decode(data, &dis);
             checksum_decode(data, &dis);
         }
-        Ok(DecodedBlock { first_pos: b.first_pos, recs, at })
+        Ok(DecodedBlock {
+            first_pos: b.first_pos,
+            recs,
+            at,
+        })
     }
 
     /// Decompress the dedup store blocks referenced by `blocks`; returns the
@@ -1371,7 +1679,10 @@ impl<'a> Archive<'a> {
         }
         let mut needed = vec![false; self.store.len()];
         for b in blocks {
-            let refs: Vec<Ref> = decode_refs(&self.stream(b.streams.last().unwrap(), Side::Header)?, lens.len())?;
+            let refs: Vec<Ref> = decode_refs(
+                &self.stream(b.streams.last().unwrap(), Side::Header)?,
+                lens.len(),
+            )?;
             for r in refs {
                 needed[loc[r.id as usize].0 as usize] = true;
             }
@@ -1379,7 +1690,9 @@ impl<'a> Archive<'a> {
         let ids: Vec<usize> = (0..self.store.len()).filter(|&i| needed[i]).collect();
         let mut read = self.globals[G_CHUNKS].clen;
         read += ids.iter().map(|&i| self.store[i].1.clen).sum::<u64>();
-        let data = par_map(&ids, threads, |&i| self.stream(&self.store[i].1, Side::Payload));
+        let data = par_map(&ids, threads, |&i| {
+            self.stream(&self.store[i].1, Side::Payload)
+        });
         let mut loaded = HashMap::new();
         for (i, d) in ids.into_iter().zip(data) {
             loaded.insert(i as u32, d?);
@@ -1408,8 +1721,17 @@ impl<'a> Archive<'a> {
 
     /// Reconstruct the pcap, optionally keeping only flows matching `filter`.
     /// Without a filter the output is byte-identical to the original input.
-    pub fn decompress(&self, filter: Option<&Expr>, threads: usize) -> Result<(Vec<u8>, ReadStats)> {
-        let size = GLOBAL_HEADER_LEN + self.blocks.iter().map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>()).sum::<usize>();
+    pub fn decompress(
+        &self,
+        filter: Option<&Expr>,
+        threads: usize,
+    ) -> Result<(Vec<u8>, ReadStats)> {
+        let size = GLOBAL_HEADER_LEN
+            + self
+                .blocks
+                .iter()
+                .map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>())
+                .sum::<usize>();
         let mut out = Vec::with_capacity(if filter.is_some() { 0 } else { size });
         let stats = self.reconstruct(filter, threads, &mut |b| out.extend_from_slice(b))?;
         Ok((out, stats))
@@ -1417,7 +1739,12 @@ impl<'a> Archive<'a> {
 
     /// As `decompress`, writing the pcap to `w` as it is produced instead of
     /// building it in memory.
-    pub fn decompress_to<W: std::io::Write>(&self, filter: Option<&Expr>, threads: usize, w: &mut W) -> Result<ReadStats> {
+    pub fn decompress_to<W: std::io::Write>(
+        &self,
+        filter: Option<&Expr>,
+        threads: usize,
+        w: &mut W,
+    ) -> Result<ReadStats> {
         let mut err = None;
         let stats = self.reconstruct(filter, threads, &mut |b| {
             if err.is_none() {
@@ -1440,16 +1767,28 @@ impl<'a> Archive<'a> {
         if memory_limit == 0 {
             return threads;
         }
-        let per_job = 3 * self.blocks.iter().map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>()).max().unwrap_or(0);
+        let per_job = 3 * self
+            .blocks
+            .iter()
+            .map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>())
+            .max()
+            .unwrap_or(0);
         jobs_within(memory_limit, extra + self.decode_fixed(), per_job, threads)
     }
 
     /// Memory an in-memory decode holds for the whole run: the archive, every
     /// packet's record, flow ids and storage order, and the flow index.
     pub fn decode_fixed(&self) -> usize {
-        let raw: usize = self.blocks.iter().map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>()).sum();
+        let raw: usize = self
+            .blocks
+            .iter()
+            .map(|b| b.streams.iter().map(|s| s.raw as usize).sum::<usize>())
+            .sum();
         let records = raw + self.npackets * RECORD_HEADER_LEN;
-        self.src.len() as usize + records + self.npackets * 20 + self.nflows * std::mem::size_of::<FlowEntry>()
+        self.src.len() as usize
+            + records
+            + self.npackets * 20
+            + self.nflows * std::mem::size_of::<FlowEntry>()
     }
 
     /// Whether the archive decompresses to exactly `original`, compared as
@@ -1464,9 +1803,17 @@ impl<'a> Archive<'a> {
     }
 
     /// Decode the archive, passing the output pcap to `sink` in order.
-    fn reconstruct(&self, filter: Option<&Expr>, threads: usize, sink: &mut dyn FnMut(&[u8])) -> Result<ReadStats> {
+    fn reconstruct(
+        &self,
+        filter: Option<&Expr>,
+        threads: usize,
+        sink: &mut dyn FnMut(&[u8]),
+    ) -> Result<ReadStats> {
         let trace = Trace::new();
-        let mut stats = ReadStats { blocks_total: self.blocks.len(), ..Default::default() };
+        let mut stats = ReadStats {
+            blocks_total: self.blocks.len(),
+            ..Default::default()
+        };
         // Ruled out by the summary (a host certainly absent, a time window
         // outside the capture): nothing to read.
         if let Some(e) = filter
@@ -1486,7 +1833,8 @@ impl<'a> Archive<'a> {
             Some(_) => flows.iter().map(|f| f.info(unit)).collect(),
             None => Vec::new(),
         };
-        let sel: Option<Vec<Match>> = filter.map(|e| infos.iter().map(|f| e.matches_flow(f)).collect());
+        let sel: Option<Vec<Match>> =
+            filter.map(|e| infos.iter().map(|f| e.matches_flow(f)).collect());
         let rank = self.has(F_SERVICE_ORDER).then(|| service_rank(&flows));
         let order = sort_order(&fid, self.nflows, rank.as_deref());
 
@@ -1502,12 +1850,18 @@ impl<'a> Archive<'a> {
             .blocks
             .iter()
             .filter(|b| match &sel_pos {
-                Some(s) => s.get(b.flows.start as usize..b.flows.end as usize).is_some_and(|r| r.iter().any(|&x| x)),
+                Some(s) => s
+                    .get(b.flows.start as usize..b.flows.end as usize)
+                    .is_some_and(|r| r.iter().any(|&x| x)),
                 None => true,
             })
             .collect();
         stats.blocks_read = wanted.len();
-        stats.compressed_read += wanted.iter().flat_map(|b| &b.streams).map(|s| s.clen).sum::<u64>();
+        stats.compressed_read += wanted
+            .iter()
+            .flat_map(|b| &b.streams)
+            .map(|s| s.clen)
+            .sum::<u64>();
 
         trace.phase("index");
         let store = if self.has(F_DEDUP) {
@@ -1524,8 +1878,14 @@ impl<'a> Archive<'a> {
             threads,
             |b| b.streams.iter().map(|s| s.raw as usize).sum(),
             |b| {
-                let order = order.get(b.first_pos..b.first_pos + b.npkts).context("corrupt block table")?;
-                let pctx = MemCtx { order, fid: &fid, flows: &flows };
+                let order = order
+                    .get(b.first_pos..b.first_pos + b.npkts)
+                    .context("corrupt block table")?;
+                let pctx = MemCtx {
+                    order,
+                    fid: &fid,
+                    flows: &flows,
+                };
                 self.decode_block(b, &pctx, store.as_ref().map(|s| s as &dyn ChunkLookup))
             },
         );
@@ -1565,9 +1925,17 @@ impl<'a> Archive<'a> {
             ensure!(slot[i] != 0, "archive is missing packets");
             let rec = record(slot[i] as usize - 1);
             if let (Some(f), Some(e)) = (check, filter) {
-                let p = self.format.read_record_ref(rec).context("corrupt record")?.0;
+                let p = self
+                    .format
+                    .read_record_ref(rec)
+                    .context("corrupt record")?
+                    .0;
                 // `src`/`dst` need the packet's direction.
-                let dir = if f.key.is_some() && directional { dissect(self.format.linktype, p.data).dir } else { 0 };
+                let dir = if f.key.is_some() && directional {
+                    dissect(self.format.linktype, p.data).dir
+                } else {
+                    0
+                };
                 if !e.matches_packet(f, dir, to_ns(ts_ref(p, unit), unit)) {
                     continue;
                 }
@@ -1586,9 +1954,17 @@ impl<'a> Archive<'a> {
 /// Check an archive head (`HEAD_LEN` bytes); returns its flags.
 pub(crate) fn check_head(h: &[u8]) -> Result<u16> {
     ensure!(&h[..4] == MAGIC, "not a pzip archive");
-    ensure!(h[4] == VERSION, "unsupported pzip archive version {} (this pzip reads version {VERSION})", h[4]);
+    ensure!(
+        h[4] == VERSION,
+        "unsupported pzip archive version {} (this pzip reads version {VERSION})",
+        h[4]
+    );
     let flags = u16::from_le_bytes([h[5], h[6]]);
-    ensure!(flags & !F_KNOWN == 0, "corrupt archive: unknown flags {:#06x}", flags & !F_KNOWN);
+    ensure!(
+        flags & !F_KNOWN == 0,
+        "corrupt archive: unknown flags {:#06x}",
+        flags & !F_KNOWN
+    );
     Ok(flags)
 }
 
@@ -1596,7 +1972,11 @@ pub(crate) fn check_head(h: &[u8]) -> Result<u16> {
 /// from the capture: the reference that a filtered
 /// [`Archive::decompress`] must reproduce.
 pub fn filter_reference(pcap: &PcapFile, e: &Expr) -> Vec<u8> {
-    let dis: Vec<Dissection> = pcap.packets.iter().map(|p| dissect(pcap.format.linktype, &p.data)).collect();
+    let dis: Vec<Dissection> = pcap
+        .packets
+        .iter()
+        .map(|p| dissect(pcap.format.linktype, &p.data))
+        .collect();
     let (fid, flows) = flow_table(pcap, &dis);
     let unit = pcap.format.ts_unit();
     let infos: Vec<FlowInfo> = flows.iter().map(|f| f.info(unit)).collect();
@@ -1615,13 +1995,23 @@ pub fn filter_reference(pcap: &PcapFile, e: &Expr) -> Vec<u8> {
 /// timestamp unit; their trailers (bytes after a truncated last record) are
 /// dropped. If any input was TLS-stripped, so is the result.
 pub fn merge(inputs: &[Archive], append: bool, opts: &Options) -> Result<(Vec<u8>, usize)> {
-    let pcaps = inputs.iter().map(|a| Ok(a.decompress(None, opts.threads)?.0)).collect::<Result<Vec<_>>>()?;
+    let pcaps = inputs
+        .iter()
+        .map(|a| Ok(a.decompress(None, opts.threads)?.0))
+        .collect::<Result<Vec<_>>>()?;
     // Decompressed pcaps end with their trailer; parsing keeps it separate.
     let parts: Vec<&[u8]> = pcaps.iter().map(Vec::as_slice).collect();
-    let merged = if append { crate::pcap::concat(&parts)? } else { crate::pcap::merge_by_time(&parts)? };
+    let merged = if append {
+        crate::pcap::concat(&parts)?
+    } else {
+        crate::pcap::merge_by_time(&parts)?
+    };
     drop(pcaps);
     let pcap = crate::pcap::PcapView::parse(&merged)?;
-    let opts = Options { tls_stripped: opts.tls_stripped || inputs.iter().any(|a| a.has(F_TLS_STRIPPED)), ..opts.clone() };
+    let opts = Options {
+        tls_stripped: opts.tls_stripped || inputs.iter().any(|a| a.has(F_TLS_STRIPPED)),
+        ..opts.clone()
+    };
     Ok((compress(&pcap, &opts)?, pcap.len()))
 }
 
@@ -1651,7 +2041,11 @@ impl Summary {
     /// Whether all, none or some packets of the capture can match `e`, by
     /// time span and address filter alone.
     pub fn matches(&self, e: &Expr) -> Match {
-        let may = |ip| self.addr_filter.as_ref().is_none_or(|f| f.may_contain_ip(ip));
+        let may = |ip| {
+            self.addr_filter
+                .as_ref()
+                .is_none_or(|f| f.may_contain_ip(ip))
+        };
         e.matches_summary(&may, Some((self.start_ns, self.end_ns)))
     }
 }
@@ -1660,7 +2054,9 @@ impl Summary {
 /// encoded length, 0 = none, then the filter) at the start of the directory.
 fn read_dir_summary(r: &mut Reader, unit: u64) -> Result<Summary> {
     let start = r.uvarint()?;
-    let end = start.checked_add(r.uvarint()?).context("corrupt time span")?;
+    let end = start
+        .checked_add(r.uvarint()?)
+        .context("corrupt time span")?;
     let n = r.usize()?;
     let addr_filter = if n == 0 {
         None
@@ -1670,7 +2066,11 @@ fn read_dir_summary(r: &mut Reader, unit: u64) -> Result<Summary> {
         ensure!(b.is_empty(), "corrupt address filter");
         Some(f)
     };
-    Ok(Summary { start_ns: to_ns(start, unit), end_ns: to_ns(end, unit), addr_filter })
+    Ok(Summary {
+        start_ns: to_ns(start, unit),
+        end_ns: to_ns(end, unit),
+        addr_filter,
+    })
 }
 
 /// Read only the summary of an archive file: the head, the footer and the
@@ -1684,14 +2084,23 @@ pub fn read_summary(f: &mut (impl std::io::Read + std::io::Seek)) -> Result<Summ
     check_head(&head)?;
     let format = Format::parse(&head[7..])?;
     let len = f.seek(SeekFrom::End(0))?;
-    ensure!(len >= (HEAD_LEN + FOOTER_LEN) as u64, "truncated pzip archive");
+    ensure!(
+        len >= (HEAD_LEN + FOOTER_LEN) as u64,
+        "truncated pzip archive"
+    );
     let mut foot = [0u8; FOOTER_LEN];
     f.seek(SeekFrom::End(-(FOOTER_LEN as i64)))?;
     f.read_exact(&mut foot)?;
-    ensure!(&foot[8..] == MAGIC, "truncated pzip archive (missing footer)");
+    ensure!(
+        &foot[8..] == MAGIC,
+        "truncated pzip archive (missing footer)"
+    );
     let dir_off = u64::from_le_bytes(foot[..8].try_into().unwrap());
     let dir_end = len - FOOTER_LEN as u64;
-    ensure!(dir_off >= HEAD_LEN as u64 && dir_off <= dir_end, "corrupt directory offset");
+    ensure!(
+        dir_off >= HEAD_LEN as u64 && dir_off <= dir_end,
+        "corrupt directory offset"
+    );
     // Three varints (at most 30 bytes), then exactly the filter.
     f.seek(SeekFrom::Start(dir_off))?;
     let mut buf = vec![0u8; (dir_end - dir_off).min(30) as usize];
@@ -1699,7 +2108,10 @@ pub fn read_summary(f: &mut (impl std::io::Read + std::io::Seek)) -> Result<Summ
     let mut r = Reader::new(&buf);
     let (_, _, n) = (r.uvarint()?, r.uvarint()?, r.usize()?);
     let used = buf.len() - r.rest().len();
-    ensure!(dir_off + (used + n) as u64 <= dir_end, "corrupt address filter");
+    ensure!(
+        dir_off + (used + n) as u64 <= dir_end,
+        "corrupt address filter"
+    );
     let mut dir = vec![0u8; used + n];
     f.seek(SeekFrom::Start(dir_off))?;
     f.read_exact(&mut dir)?;
