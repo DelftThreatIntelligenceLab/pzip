@@ -13,6 +13,9 @@ Left: the whole corpus, every PCAP listed at
 <https://www.netresec.com/?page=PcapFiles> plus a sample of the TU Delft network
 telescope. Right: the telescope captures alone.
 
+The main rationale behind pzip compression is that characteristics of network flows can be exploited to increase the effectiveness of compression algorithms by removing redundant information and storing similar data closer together.
+Note that this is not a new compression algorithm, but rather a way to optimize the storage of network packets to maximize the effectiveness of compression algorithms.
+
 ## Quick Start
 
 If you're on a **Debian** derivative, you can install pzip from the `.deb` file
