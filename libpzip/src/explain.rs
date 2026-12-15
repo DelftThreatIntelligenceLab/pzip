@@ -1,6 +1,6 @@
 //! `pzip explain`: the streams pzip would hand to the codec, before
 //! compression, with every stream byte mapped back to the pcap byte it
-//! encodes. `tools/pcapviz.py` uses this to charge coded bits to pcap fields.
+//! encodes, so that analysis tools can charge coded bits to pcap fields.
 //!
 //! The layout matches `archive::compress` with one block and no dedup (dedup
 //! only acts across blocks): global flow ids and flow index, then the block's

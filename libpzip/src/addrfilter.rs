@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn hash_is_stable() {
-        // Pinned so that other readers (tools/pzdump.py) can check theirs.
+        // Pinned so that independent readers of the format can check theirs.
         assert_eq!(key_hash(&[4, 10, 0, 0, 1]), 0x6ad5_aaee_2407_2ce0);
     }
 }

@@ -164,7 +164,7 @@ enum Cmd {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
-    /// Dump the pre-codec streams with per-byte pcap offsets (for tools/pcapviz.py).
+    /// Dump the pre-codec streams with per-byte pcap offsets (for analysis tools).
     #[command(hide = true)]
     Explain {
         input: PathBuf,

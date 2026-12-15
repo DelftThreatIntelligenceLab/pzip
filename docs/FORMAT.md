@@ -11,10 +11,6 @@ only what still varies between archives (§2). The choices come from
 our benchmark experiments; the `pre-v7` tag in the repository holds the last
 version with every option, for comparing them.
 
-`tools/pzdump.py` is an independent reader written from this document. It
-decodes the container, directory, flow index, flow ids and metadata, and
-serves as a check that the document matches the implementation.
-
 Conventions:
 - **u8 / u16 / u32 / u64:** unsigned integers. The byte order is given
   wherever it matters: the container uses little-endian, packet fields are
