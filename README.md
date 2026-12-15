@@ -1,4 +1,4 @@
-# pzip
+# pzip - Efficient, Searchable compression for network packets
 
 Pzip is a compression library and CLI utility that improves the compression and
 searchability of classic PCAPs, offering consistent storage savings and speedup
