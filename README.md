@@ -1,53 +1,90 @@
-# pzip
+# pzip - Efficient, Searchable compression for network packets
 
-Faster, smaller and searchable compression for classic PCAPs using standard
-codecs.
+Pzip is a compression library and CLI utility that improves the compression and
+searchability of classic PCAPs, offering consistent storage savings and speedup
+over a large variety of captures:
 
-By reordering and indexing flows before handing them to the same codecs you
-would normally use, pzip compresses classic PCAPs smaller and faster than those
-codecs manage on their own, and because the flow index stays in the archive, you
-can search it and decompress just the flows you need without unpacking the rest.
+<p align="center">
+  <img src="docs/ratio_speed_all_dark.png" width="49%" alt="pzip vs. general-purpose compressors, whole corpus">
+  <img src="docs/ratio_speed_telescope_dark.png" width="49%" alt="pzip vs. general-purpose compressors, network-telescope captures">
+</p>
 
-If you would rather build pzip into tooling that already works with PCAPs and
-archives than call it from the command line, we also make it available as a
-library (libpzip), currently for Rust, with C/C++ and Go bindings still in the
-works.
+Left: the whole corpus, every PCAP listed at
+<https://www.netresec.com/?page=PcapFiles> plus a sample of the TU Delft network
+telescope. Right: the telescope captures alone.
 
-How much pzip gains depends on how much structure the traffic leaves for it to
-find, which is why we measured it on four datasets that range from mostly
-payload to mostly headers. On the office captures of FIRST 2015, whose payloads
-make up 84% of the bytes and barely compress (`xz -9` manages 1.31×), pzip is 3%
-smaller than `xz -9` while compressing 54× faster. On the honeypot tap, whose
-300 MB come from about 120 flows per capture carrying repetitive filler
-payloads, `--profile archive` shrinks the capture to under 1 MB, 3.7× smaller
-than `xz -9`. The synthetic mixed captures
-show the other side of this: their payloads compress well on their own, so there
-the codec matters more than the restructuring, and the default profile's zstd
-(2.11×) falls behind `xz -9` (2.19×) until `--profile archive` brings xz to the
-restructured streams (2.25×).
+The main rationale behind pzip compression is that characteristics of network flows can be exploited to increase the effectiveness of compression algorithms by removing redundant information and storing similar data closer together.
+Note that this is not a new compression algorithm, but rather a way to optimize the storage of network packets to maximize the effectiveness of compression algorithms.
 
-| dataset | | `gzip -9` | `xz -9` | `pzip` | `pzip --profile archive` |
-|---|---|--:|--:|--:|--:|
-| **FIRST 2015**, 58 captures, 4.38 GB | ratio | 1.22× | 1.31× | 1.36× | **1.37×** |
-| | compress | 46 MB/s | 3.5 MB/s | **190 MB/s** | 7.9 MB/s |
-| | decompress | 217 MB/s | 36 MB/s | **733 MB/s** | 109 MB/s |
-| **honeypot tap**, 3 captures, 300 MB | ratio | 37.6× | 84.1× | 273× | **313×** |
-| | compress | 122 MB/s | 33 MB/s | **458 MB/s** | 105 MB/s |
-| | decompress | 477 MB/s | 800 MB/s | **1,816 MB/s** | 1,264 MB/s |
-| **synthetic mixed**, 5 captures, 152 MB | ratio | 1.96× | 2.19× | 2.11× | **2.25×** |
-| | compress | 43 MB/s | 3.1 MB/s | **118 MB/s** | 4.1 MB/s |
-| | decompress | 234 MB/s | 63 MB/s | **826 MB/s** | 103 MB/s |
-| **synthetic telescope**, 1M packets, 78 MB | ratio | 2.24× | 2.63× | 3.37× | **3.65×** |
-| | compress | 4.9 MB/s | 3.0 MB/s | **78 MB/s** | 8.5 MB/s |
-| | decompress | 269 MB/s | 72 MB/s | **301 MB/s** | 68 MB/s |
+## Quick Start
 
-FIRST 2015 is the public *Hands-on Network Forensics* training set of office
-traffic, the honeypot tap is a client-side capture in front of an HTTP server,
-and we generated the synthetic captures with `libpzip/examples/gen_corpus.rs`.
+If you're on a **Debian** derivative, you can install pzip from the `.deb` file
+in the [Releases](https://github.com/DelftThreatIntelligenceLab/pzip/releases)
+(ARM64 and x86-64):
 
-We measured every number with one thread (`-j 1`, `xz -T1`) as the best of 3
-runs (2 for FIRST), compressing to a file and decompressing to `/dev/null`, on a
-5-core VM with 2 GB of memory and format v7.
+```sh
+curl -LO https://github.com/DelftThreatIntelligenceLab/pzip/releases/download/v0.1.0/pzip_0.1.0_$(dpkg --print-architecture).deb
+sudo dpkg -i pzip_0.1.0_$(dpkg --print-architecture).deb
+```
+
+On other OSes, such as macOS and Windows, you can either use the `.deb` inside a
+Docker container (the ARM64 one runs natively on Apple silicon), or install pzip
+from [crates.io](https://crates.io/crates/pzip-cli) with
+[`rustup`](https://rust-lang.org/tools/install/) and a C compiler (see
+[Building From Source](#building-from-source)):
+
+```sh
+cargo install --locked pzip-cli
+```
+
+Then, use the `pzip` like you would use any other compression tool:
+
+```
+pzip compress traffic.pcap      # generates traffic.pcap.pz and removes traffic.pcap
+pzip decompress traffic.pcap.pz # the converse
+```
+
+If you're curious to see how `pzip` performs on your data, you can run `pzip
+bench` which provides an overview of relevant statistics for compressing and
+decompressing the capture under various algorithms:
+
+```
+$ pzip bench honeypot-capture.pcap
+honeypot-capture.pcap (100.0 MB, 3 runs, 1 thread)
+  tool                size    ratio      compress    decompress
+  gzip -6           2.6 MB   38.68x    250.7 MB/s    458.8 MB/s
+  gzip -9           2.5 MB   39.68x    126.2 MB/s    463.7 MB/s
+  xz -6             1.2 MB   82.21x     43.4 MB/s    795.0 MB/s
+  xz -9             1.2 MB   85.54x     37.9 MB/s    763.3 MB/s
+  zstd -3           1.7 MB   60.07x   2963.2 MB/s   7174.7 MB/s
+  zstd -19          1.4 MB   71.32x     55.2 MB/s   7391.0 MB/s
+  pzip ht         387.5 kB  258.09x    578.0 MB/s   1675.5 MB/s
+  pzip default    350.7 kB  285.17x    498.1 MB/s   1681.2 MB/s
+  pzip archive    304.5 kB  328.45x    118.6 MB/s   1350.1 MB/s
+```
+
+## Building From Source
+
+Building pzip yourself, whether with `cargo install --locked pzip-cli` or from a
+clone of this repository, needs [`rustup`](https://rust-lang.org/tools/install/)
+and a C compiler, because the build also compiles the bundled xz and zstd
+libraries: on macOS run `xcode-select --install`, and on Windows install the
+Visual Studio C++ build tools that rustup offers during setup. To build the
+latest commit from a clone of the repository:
+
+```sh
+git clone https://github.com/DelftThreatIntelligenceLab/pzip
+cd pzip
+cargo install --locked --path pzip-cli
+```
+
+Either way, cargo builds an optimized `pzip` and puts it in `~/.cargo/bin`
+(`%USERPROFILE%\.cargo\bin` on Windows), which rustup has already added to your
+`PATH`. If you'd rather not install it, `cargo build --release --locked` leaves
+the binary in `target/release/pzip`.
+
+If you want to use pzip from your own Rust code, the format, transforms and
+filtered reads live in the [`libpzip`](https://crates.io/crates/libpzip) crate.
 
 ## Usage
 
@@ -80,21 +117,9 @@ pzip compress --profile archive capture.pcap    # xz -6: smallest, for low-throu
 pzip compress --strip-tls capture.pcap          # lossy: drop TLS application data
 ```
 
-Searching is cheap because pzip only opens an archive when its summary can't
-rule the query out: on the 58 FIRST archives (3.2 GB, not in the page cache),
-finding the 12 that contain a given host takes 34 ms.
+Searching is cheap because pzip only opens an archive when its summary (i.e. a
+bloom filter) can't rule the query out.
 
-## Getting Started
-
-You build pzip from source with Cargo, which needs Rust 1.85 or newer and a C
-compiler, since pzip links xz statically. From a clone of this repository:
-
-```sh
-cargo install --path pzip       # installs pzip to ~/.cargo/bin
-```
-
-Like xz, `pzip compress` deletes the original once it has verified that the
-archive decompresses to an identical copy, unless you pass `-k` to keep it.
 
 ## How it works
 
@@ -181,71 +206,71 @@ match and reads just the blocks whose flow range covers them.
   uvarint = LEB128, container integers little-endian    the directory
 
  offset 0
- ┌──────────────────────────────────────────────────────────────────────┐
- │ HEAD                                                       31 bytes  │
- │   magic        "PZIP"                                         4 B    │
- │   version      0x07                                           1 B    │
- │   flags        u16: TLS_STRIPPED  TS_SPLIT  DEDUP             2 B    │
- │                     SERVICE_ORDER HEADER_XZ PAYLOAD_XZ               │
- │   pcap header  the input's 24-byte global header, verbatim   24 B    │
- │                (record byte order, µs/ns unit, link type)            │
- ├──────────────────────────────────────────────────────────────────────┤
- │ GLOBAL STREAMS                                                       │
- │ ┌──────────────────────────────────────────────────────────────────┐ │
- │ │ 0 flow ids      [H] one uvarint per packet, original order,      │ │
- │ │                     move-to-front coded: the packet's flow       │ │
- │ ├──────────────────────────────────────────────────────────────────┤ │
- │ │ 1 flow index    [H] one entry per flow, stored as columns:       │ │
- │ │                     family + protocol, initiator / responder     │ │
- │ │                     address and port, packet count, byte count,  │ │
- │ │                     first timestamp, duration, time exceptions   │ │
- │ ├──────────────────────────────────────────────────────────────────┤ │
- │ │ 2 chunk lengths [H] uvarint length per dedup chunk  (DEDUP only) │ │
- │ └──────────────────────────────────────────────────────────────────┘ │
- ├──────────────────────────────────────────────────────────────────────┤
- │ BLOCK 0         packets in storage order (grouped by flow),          │
- │                 about 16 MiB of raw packet data                      │
- │ ┌──────────────────────────────────────────────────────────────────┐ │
- │ │ header lengths  [H] uvarint per packet: size of the header part  │ │
- │ │                     (link + IP + TCP/UDP headers)                │ │
- │ ├──────────────────────────────────────────────────────────────────┤ │
- │ │ headers         [H] header parts after the checksum, delta and   │ │
- │ │                     address transforms; grouped by header        │ │
- │ │                     length, then laid out field by field         │ │
- │ ├──────────────────────────────────────────────────────────────────┤ │
- │ │ payloads        [P] the rest of every packet, concatenated;      │ │
- │ │                     with DEDUP, shared chunks are cut out        │ │
- │ ├──────────────────────────────────────────────────────────────────┤ │
- │ │ metadata        [H] three columns, one value per packet:         │ │
- │ │                     timestamp delta │ caplen │ origlen − caplen  │ │
- │ ├──────────────────────────────────────────────────────────────────┤ │
- │ │ dedup refs      [H] (gap, chunk id) pairs: where to splice store │ │
- │ │                     chunks back into the payloads  (DEDUP only)  │ │
- │ └──────────────────────────────────────────────────────────────────┘ │
- ├──────────────────────────────────────────────────────────────────────┤
- │ BLOCK 1 … BLOCK n−1           the same 4 (or 5 with DEDUP) streams   │
- ├──────────────────────────────────────────────────────────────────────┤
- │ DEDUP STORE BLOCKS                                     (DEDUP only)  │
- │   store 0 … m−1   [P] about 1 MiB each: payload chunks that occur in │
- │                       two or more blocks, concatenated in id order   │
- ├──────────────────────────────────────────────────────────────────────┤ ◄─ directory offset
- │ DIRECTORY                                  uncompressed, uvarints    │
- │   time range    earliest timestamp, span                             │
- │   filter        address filter (binary fuse), length-prefixed:       │
- │                 "might address X be in this capture?"                │
- │   counts        npackets, nflows                                     │
- │   trailer       bytes after the last complete pcap record,           │
- │                 length-prefixed, verbatim                            │
- │   globals       3 × stream ref (offset, compressed len, raw len)     │
- │   blocks        nblocks × { first position, packet count,            │
- │                             flow range, 4|5 × stream ref }           │
- │   store         nstore × { first chunk id, chunk count,              │
- │                            stream ref }               (DEDUP only)   │
- ├──────────────────────────────────────────────────────────────────────┤ ◄─ EOF − 12
- │ FOOTER                                                     12 bytes  │
- │   dir offset    u64 LE: where the directory starts            8 B    │
- │   magic         "PZIP"                                        4 B    │
- └──────────────────────────────────────────────────────────────────────┘ EOF
+ +----------------------------------------------------------------------+
+ | HEAD                                                       31 bytes  |
+ |   magic        "PZIP"                                         4 B    |
+ |   version      0x07                                           1 B    |
+ |   flags        u16: TLS_STRIPPED  TS_SPLIT  DEDUP             2 B    |
+ |                     SERVICE_ORDER HEADER_XZ PAYLOAD_XZ               |
+ |   pcap header  the input's 24-byte global header, verbatim   24 B    |
+ |                (record byte order, us/ns unit, link type)            |
+ +----------------------------------------------------------------------+
+ | GLOBAL STREAMS                                                       |
+ | +------------------------------------------------------------------+ |
+ | | 0 flow ids      [H] one uvarint per packet, original order,      | |
+ | |                     move-to-front coded: the packet's flow       | |
+ | +------------------------------------------------------------------+ |
+ | | 1 flow index    [H] one entry per flow, stored as columns:       | |
+ | |                     family + protocol, initiator / responder     | |
+ | |                     address and port, packet count, byte count,  | |
+ | |                     first timestamp, duration, time exceptions   | |
+ | +------------------------------------------------------------------+ |
+ | | 2 chunk lengths [H] uvarint length per dedup chunk  (DEDUP only) | |
+ | +------------------------------------------------------------------+ |
+ +----------------------------------------------------------------------+
+ | BLOCK 0         packets in storage order (grouped by flow),          |
+ |                 about 16 MiB of raw packet data                      |
+ | +------------------------------------------------------------------+ |
+ | | header lengths  [H] uvarint per packet: size of the header part  | |
+ | |                     (link + IP + TCP/UDP headers)                | |
+ | +------------------------------------------------------------------+ |
+ | | headers         [H] header parts after the checksum, delta and   | |
+ | |                     address transforms; grouped by header        | |
+ | |                     length, then laid out field by field         | |
+ | +------------------------------------------------------------------+ |
+ | | payloads        [P] the rest of every packet, concatenated;      | |
+ | |                     with DEDUP, shared chunks are cut out        | |
+ | +------------------------------------------------------------------+ |
+ | | metadata        [H] three columns, one value per packet:         | |
+ | |                     timestamp delta | caplen | origlen - caplen  | |
+ | +------------------------------------------------------------------+ |
+ | | dedup refs      [H] (gap, chunk id) pairs: where to splice store | |
+ | |                     chunks back into the payloads  (DEDUP only)  | |
+ | +------------------------------------------------------------------+ |
+ +----------------------------------------------------------------------+
+ | BLOCK 1 ... BLOCK n-1         the same 4 (or 5 with DEDUP) streams   |
+ +----------------------------------------------------------------------+
+ | DEDUP STORE BLOCKS                                     (DEDUP only)  |
+ |   store 0..m-1    [P] about 1 MiB each: payload chunks that occur in |
+ |                       two or more blocks, concatenated in id order   |
+ +----------------------------------------------------------------------+ <- directory offset
+ | DIRECTORY                                  uncompressed, uvarints    |
+ |   time range    earliest timestamp, span                             |
+ |   filter        address filter (binary fuse), length-prefixed:       |
+ |                 "might address X be in this capture?"                |
+ |   counts        npackets, nflows                                     |
+ |   trailer       bytes after the last complete pcap record,           |
+ |                 length-prefixed, verbatim                            |
+ |   globals       3 x stream ref (offset, compressed len, raw len)     |
+ |   blocks        nblocks x { first position, packet count,            |
+ |                             flow range, 4|5 x stream ref }           |
+ |   store         nstore x { first chunk id, chunk count,              |
+ |                            stream ref }               (DEDUP only)   |
+ +----------------------------------------------------------------------+ <- EOF - 12
+ | FOOTER                                                     12 bytes  |
+ |   dir offset    u64 LE: where the directory starts            8 B    |
+ |   magic         "PZIP"                                        4 B    |
+ +----------------------------------------------------------------------+ EOF
 ```
 
 ## Documentation
@@ -254,7 +279,10 @@ If you want to go further than this overview, the [guide](docs/GUIDE.md) covers
 memory use and the `-M` bound, the techniques and codecs in detail, the filter
 language, searching and merging archives, `--strip-tls` and the benchmark
 harness, while [docs/FORMAT.md](docs/FORMAT.md) specifies the archive format
-down to the byte, with the reasoning behind each choice in §10. We logged every
-experiment, dead end and conclusion that shaped the format in
-[bench/EXPERIMENTS.md](bench/EXPERIMENTS.md), and you can find the evaluations,
-with charts, in [bench/eval/](bench/eval/README.md).
+down to the byte, with the reasoning behind each choice in §10. The benchmark
+results and experiment log behind the format are not part of this repository.
+
+## AI Usage
+
+We have used AI extensively for writing code and evaluating various proposed
+layout techniques. 

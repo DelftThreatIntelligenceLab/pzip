@@ -37,8 +37,7 @@ The bound has a floor: one block being compressed and its coder, about
 135 MiB at zstd 15 with 4M blocks; pzip refuses a lower bound up front and
 says what it needs (`--block-size 1M` lowers it). Bounded compression reads
 the capture twice, so the input must be a regular file. It is 2–5× slower than
-unbounded compression of a capture that fits in memory. See
-[bench/EXPERIMENTS.md](../bench/EXPERIMENTS.md).
+unbounded compression of a capture that fits in memory.
 
 ## Techniques and codecs
 
@@ -196,13 +195,35 @@ Caveats:
 
 ## Benchmarks
 
-Head-to-head evaluations against gzip and xz on real captures, with charts, are
-in [bench/eval/](../bench/eval/README.md). On FIRST 2015 forensics captures (4.38
-GB), pzip is 2–3% smaller than `xz -9`, 1.6× faster to compress and 3× faster to
-decompress. On header-heavy tap traffic it is 70% smaller than `xz -9` (73% with
-`--profile archive`).
+We evaluated pzip head-to-head against gzip and xz on real captures. On
+FIRST 2015 forensics captures (4.38 GB), pzip is 2–3% smaller than `xz -9`,
+1.6× faster to compress and 3× faster to decompress. On header-heavy tap
+traffic it is 70% smaller than `xz -9` (73% with `--profile archive`).
 
-All results, dead ends and conclusions are logged in
-[bench/EXPERIMENTS.md](../bench/EXPERIMENTS.md). Research helpers: `cargo run
---release -p libpzip --example header_entropy -- file.pcap` shows which header
-bytes still carry entropy after the transforms.
+The full results and experiment log are not part of this repository.
+
+To run the comparison on your own captures:
+
+```sh
+pzip bench capture.pcap                  # gzip, xz, zstd and pzip head-to-head
+pzip bench -t xz:9,zstd:19,pzip:archive capture.pcap
+pzip bench --self capture.pcap           # pzip's packet orders and block sizes per codec
+```
+
+The head-to-head runs every tool as a command (the installed `gzip`, `xz`
+and `zstd`, skipping any that are missing, and pzip itself), file in and file
+out, and checks that each output decompresses to the original. It uses one
+thread per tool unless you pass `-j`; gzip is always single-threaded.
+Process start-up is part of each timing, so speeds are only meaningful on
+captures of several megabytes or more.
+
+By default it prints an aligned table, a row as each tool finishes.
+`--format tsv` prints tab-separated rows instead (file, tool, input and output
+bytes, ratio, and median compression and decompression MB/s), also as each
+tool finishes, and `--format json` prints an array of per-capture reports at
+the end, with tool versions and best as well as median speeds. Notes go to
+stderr. `-o DIR` also writes a JSON report per capture and a TSV of all of
+them.
+
+Research helpers: `cargo run --release -p libpzip --example header_entropy --
+file.pcap` shows which header bytes still carry entropy after the transforms.

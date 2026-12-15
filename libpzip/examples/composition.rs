@@ -40,8 +40,12 @@ fn main() {
             };
             c[slot] += pay;
         }
-        let rec = (GLOBAL_HEADER_LEN + RECORD_HEADER_LEN * pcap.packets.len() + pcap.trailer.len()) as u64;
-        let name = std::path::Path::new(&path).file_name().unwrap().to_string_lossy();
+        let rec = (GLOBAL_HEADER_LEN + RECORD_HEADER_LEN * pcap.packets.len() + pcap.trailer.len())
+            as u64;
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
         println!(
             "{name},{},{},{rec},{},{},{},{},{},{},{},{}",
             raw.len(),
@@ -55,6 +59,10 @@ fn main() {
             c[6],
             c[7]
         );
-        assert_eq!(rec + c[0] + c[1] + c[2], raw.len() as u64, "{path}: categories must add up");
+        assert_eq!(
+            rec + c[0] + c[1] + c[2],
+            raw.len() as u64,
+            "{path}: categories must add up"
+        );
     }
 }

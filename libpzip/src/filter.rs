@@ -161,7 +161,10 @@ pub enum Expr {
 impl Expr {
     pub fn parse(s: &str) -> Result<Expr> {
         let toks = tokens(s);
-        let mut p = Parser { toks: toks.iter().map(String::as_str).collect(), pos: 0 };
+        let mut p = Parser {
+            toks: toks.iter().map(String::as_str).collect(),
+            pos: 0,
+        };
         let e = p.or()?;
         if let Some(t) = p.toks.get(p.pos) {
             bail!("unexpected token '{t}' in filter");
@@ -183,7 +186,9 @@ impl Expr {
     pub fn matches_flow(&self, f: &FlowInfo) -> Match {
         self.eval(&|p| match p {
             Expr::Time(c, x) => c.test_range(f.start_ns, f.end_ns, *x),
-            Expr::Host(..) | Expr::Net(..) if !f.addrs_known => Match::of(f.key.is_some()).min(Match::Some),
+            Expr::Host(..) | Expr::Net(..) if !f.addrs_known => {
+                Match::of(f.key.is_some()).min(Match::Some)
+            }
             p => f.key.as_ref().map_or(Match::None, |k| p.on_flow(k, f)),
         })
     }
@@ -192,7 +197,11 @@ impl Expr {
     /// can match. `host X` is ruled out when the address filter
     /// (`may_contain`) says `X` is certainly absent, `time` by the span of
     /// packet times (ns), if known; everything else is unknown.
-    pub fn matches_summary(&self, may_contain: &dyn Fn(IpAddr) -> bool, span_ns: Option<(u64, u64)>) -> Match {
+    pub fn matches_summary(
+        &self,
+        may_contain: &dyn Fn(IpAddr) -> bool,
+        span_ns: Option<(u64, u64)>,
+    ) -> Match {
         self.eval(&|p| match (p, span_ns) {
             (Expr::Host(_, ip), _) if !may_contain(*ip) => Match::None,
             (Expr::Time(c, x), Some((lo, hi))) => c.test_range(lo, hi, *x),
@@ -351,10 +360,16 @@ fn parse_cmp(t: &str) -> Result<Cmp> {
 fn scaled(s: &str, unit: u64) -> Result<u64> {
     let (int, frac) = s.split_once('.').unwrap_or((s, ""));
     let bad = || anyhow!("bad number '{s}'");
-    if int.is_empty() && frac.is_empty() || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()) {
+    if int.is_empty() && frac.is_empty()
+        || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+    {
         return Err(bad());
     }
-    let i: u64 = if int.is_empty() { 0 } else { int.parse().map_err(|_| bad())? };
+    let i: u64 = if int.is_empty() {
+        0
+    } else {
+        int.parse().map_err(|_| bad())?
+    };
     let mut v = i.checked_mul(unit).ok_or_else(bad)?;
     let mut place = unit;
     for d in frac.bytes() {
@@ -417,7 +432,9 @@ pub fn parse_time(s: &str) -> Result<u64> {
     let (date, clock) = t.split_once('T').unwrap_or((t, ""));
     let num = |x: &str| x.parse::<i64>().map_err(|_| bad());
     let d: Vec<&str> = date.split('-').collect();
-    let [y, mo, dd] = d[..] else { return Err(bad()) };
+    let [y, mo, dd] = d[..] else {
+        return Err(bad());
+    };
     let (y, mo, dd) = (num(y)?, num(mo)?, num(dd)?);
     if !(1970..=9999).contains(&y) || !(1..=12).contains(&mo) || !(1..=31).contains(&dd) {
         return Err(bad());
@@ -427,7 +444,11 @@ pub fn parse_time(s: &str) -> Result<u64> {
         let c: Vec<&str> = clock.split(':').collect();
         let (h, mi, sec) = match c[..] {
             [h, mi] => (num(h)?, num(mi)?, 0),
-            [h, mi, sec] => (num(h)?, num(mi)?, scaled(sec, 1_000_000_000).map_err(|_| bad())?),
+            [h, mi, sec] => (
+                num(h)?,
+                num(mi)?,
+                scaled(sec, 1_000_000_000).map_err(|_| bad())?,
+            ),
             _ => return Err(bad()),
         };
         if !(0..24).contains(&h) || !(0..60).contains(&mi) || sec >= 61_000_000_000 {
@@ -453,7 +474,12 @@ pub fn format_time(ns: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + (m <= 2) as i64;
-    let mut out = format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", rem / 3600, rem / 60 % 60, rem % 60);
+    let mut out = format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    );
     if frac > 0 {
         let f = format!("{frac:09}");
         out += ".";
@@ -473,7 +499,9 @@ impl<'a> Parser<'a> {
     }
 
     fn next(&mut self) -> Result<&'a str> {
-        let t = self.peek().ok_or_else(|| anyhow!("unexpected end of filter"))?;
+        let t = self
+            .peek()
+            .ok_or_else(|| anyhow!("unexpected end of filter"))?;
         self.pos += 1;
         Ok(t)
     }
@@ -504,10 +532,15 @@ impl<'a> Parser<'a> {
     /// `host`, `net` or `port` (the keyword `kw`, already read) and its argument.
     fn endpoint(&mut self, d: Dir, kw: &str) -> Result<Expr> {
         match kw {
-            "host" => Ok(Expr::Host(d, self.next()?.parse().context("bad host address")?)),
+            "host" => Ok(Expr::Host(
+                d,
+                self.next()?.parse().context("bad host address")?,
+            )),
             "net" => {
                 let arg = self.next()?;
-                let (ip, len) = arg.split_once('/').ok_or_else(|| anyhow!("net needs CIDR notation"))?;
+                let (ip, len) = arg
+                    .split_once('/')
+                    .ok_or_else(|| anyhow!("net needs CIDR notation"))?;
                 let ip: IpAddr = ip.parse().context("bad net address")?;
                 let len: u8 = len.parse().context("bad prefix length")?;
                 if len > if ip.is_ipv4() { 32 } else { 128 } {
@@ -551,7 +584,9 @@ impl<'a> Parser<'a> {
                 "icmp6" => 58,
                 n => n.parse().context("bad protocol")?,
             })),
-            "packets" | "pkts" => self.stat(Stat::Packets, |s| s.parse().with_context(|| format!("bad packet count '{s}'"))),
+            "packets" | "pkts" => self.stat(Stat::Packets, |s| {
+                s.parse().with_context(|| format!("bad packet count '{s}'"))
+            }),
             "bytes" => self.stat(Stat::Bytes, parse_size),
             "duration" | "dur" => self.stat(Stat::Duration, parse_span),
             "start" => self.stat(Stat::Start, parse_time),
@@ -567,7 +602,10 @@ impl<'a> Parser<'a> {
                 }
                 self.pos += 1;
                 let to = parse_time(self.next()?)?;
-                Ok(Expr::And(Box::new(Expr::Time(Cmp::Ge, from)), Box::new(Expr::Time(Cmp::Lt, to))))
+                Ok(Expr::And(
+                    Box::new(Expr::Time(Cmp::Ge, from)),
+                    Box::new(Expr::Time(Cmp::Lt, to)),
+                ))
             }
             t => bail!("unexpected token '{t}' in filter"),
         }
@@ -590,7 +628,14 @@ mod tests {
 
     fn flow() -> FlowInfo {
         let k = key([10, 0, 0, 1], 5555, [1, 2, 3, 4], 443);
-        FlowInfo { key: Some(k), addrs_known: true, packets: 120, bytes: 3 << 20, start_ns: 1000 * S, end_ns: 1090 * S }
+        FlowInfo {
+            key: Some(k),
+            addrs_known: true,
+            packets: 120,
+            bytes: 3 << 20,
+            start_ns: 1000 * S,
+            end_ns: 1090 * S,
+        }
     }
 
     #[test]
@@ -604,8 +649,18 @@ mod tests {
         assert!(t("not proto udp"));
         assert!(!t("not (host 1.2.3.4)"));
         let undissected = FlowInfo { key: None, ..f };
-        assert_eq!(Expr::parse("host 1.2.3.4").unwrap().matches_flow(&undissected), Match::None);
-        assert_eq!(Expr::parse("not host 1.2.3.4").unwrap().matches_flow(&undissected), Match::All);
+        assert_eq!(
+            Expr::parse("host 1.2.3.4")
+                .unwrap()
+                .matches_flow(&undissected),
+            Match::None
+        );
+        assert_eq!(
+            Expr::parse("not host 1.2.3.4")
+                .unwrap()
+                .matches_flow(&undissected),
+            Match::All
+        );
         assert!(Expr::parse("host").is_err());
         assert!(Expr::parse("port 1 port").is_err());
     }
@@ -638,16 +693,39 @@ mod tests {
         assert!(!e.matches_packet(&f, 0, 1029 * S));
         assert!(e.matches_packet(&f, 0, 1030 * S));
         assert!(!e.matches_packet(&f, 0, 1060 * S));
-        assert_eq!(Expr::parse("time >= 1000").unwrap().matches_flow(&f), Match::All);
-        assert_eq!(Expr::parse("time > 1090").unwrap().matches_flow(&f), Match::None);
-        assert_eq!(Expr::parse("not time < 1100").unwrap().matches_flow(&f), Match::None);
+        assert_eq!(
+            Expr::parse("time >= 1000").unwrap().matches_flow(&f),
+            Match::All
+        );
+        assert_eq!(
+            Expr::parse("time > 1090").unwrap().matches_flow(&f),
+            Match::None
+        );
+        assert_eq!(
+            Expr::parse("not time < 1100").unwrap().matches_flow(&f),
+            Match::None
+        );
         // Undissected packets match time predicates too.
         let undissected = FlowInfo { key: None, ..f };
         assert!(e.matches_packet(&undissected, 0, 1040 * S));
-        assert!(!Expr::parse("port 443 and time >= 0").unwrap().matches_packet(&undissected, 0, 1040 * S));
+        assert!(
+            !Expr::parse("port 443 and time >= 0")
+                .unwrap()
+                .matches_packet(&undissected, 0, 1040 * S)
+        );
         // Combining with a static predicate keeps "some" where it matters.
-        assert_eq!(Expr::parse("port 80 and time >= 1030").unwrap().matches_flow(&f), Match::None);
-        assert_eq!(Expr::parse("port 443 or time >= 1030").unwrap().matches_flow(&f), Match::All);
+        assert_eq!(
+            Expr::parse("port 80 and time >= 1030")
+                .unwrap()
+                .matches_flow(&f),
+            Match::None
+        );
+        assert_eq!(
+            Expr::parse("port 443 or time >= 1030")
+                .unwrap()
+                .matches_flow(&f),
+            Match::All
+        );
     }
 
     #[test]
@@ -661,7 +739,10 @@ mod tests {
         assert!(pkt("dst host 10.0.0.1", 0) && !pkt("dst host 10.0.0.1", 1));
         assert!(pkt("src port 443", 0) && !pkt("src port 443", 1));
         assert!(pkt("dst net 10.0.0.0/8 and dst port 5555", 0));
-        assert!(!pkt("src net 10.0.0.0/8 and dst port 443", 0) && pkt("src net 10.0.0.0/8 and dst port 443", 1));
+        assert!(
+            !pkt("src net 10.0.0.0/8 and dst port 443", 0)
+                && pkt("src net 10.0.0.0/8 and dst port 443", 1)
+        );
         assert_eq!(flow_m("src host 9.9.9.9"), Match::None);
         assert_eq!(flow_m("dst port 80"), Match::None);
         assert_eq!(flow_m("src net 0.0.0.0/0"), Match::All);
@@ -678,26 +759,54 @@ mod tests {
         assert!(Expr::parse("src proto tcp").is_err());
         assert!(Expr::parse("src or port 80").is_err());
         assert!(Expr::parse("src host 10.0.0.1").unwrap().directional());
-        assert!(!Expr::parse("src or dst host 10.0.0.1 and port 80").unwrap().directional());
+        assert!(
+            !Expr::parse("src or dst host 10.0.0.1 and port 80")
+                .unwrap()
+                .directional()
+        );
         // Undissected packets have no endpoints.
         let undissected = FlowInfo { key: None, ..f };
-        assert_eq!(Expr::parse("src port 443").unwrap().matches_flow(&undissected), Match::None);
+        assert_eq!(
+            Expr::parse("src port 443")
+                .unwrap()
+                .matches_flow(&undissected),
+            Match::None
+        );
         // Without index addresses, the packet's own key decides.
-        let no_addrs = FlowInfo { addrs_known: false, ..f };
-        assert_eq!(Expr::parse("src host 10.0.0.1").unwrap().matches_flow(&no_addrs), Match::Some);
-        assert_eq!(Expr::parse("src port 80").unwrap().matches_flow(&no_addrs), Match::None);
+        let no_addrs = FlowInfo {
+            addrs_known: false,
+            ..f
+        };
+        assert_eq!(
+            Expr::parse("src host 10.0.0.1")
+                .unwrap()
+                .matches_flow(&no_addrs),
+            Match::Some
+        );
+        assert_eq!(
+            Expr::parse("src port 80").unwrap().matches_flow(&no_addrs),
+            Match::None
+        );
     }
 
     #[test]
     fn without_index_addresses() {
-        let f = FlowInfo { addrs_known: false, ..flow() };
+        let f = FlowInfo {
+            addrs_known: false,
+            ..flow()
+        };
         let t = |s: &str| Expr::parse(s).unwrap().matches_flow(&f);
         assert_eq!(t("host 1.2.3.4"), Match::Some);
         assert_eq!(t("host 1.2.3.4 and port 80"), Match::None);
         assert_eq!(t("net 10.0.0.0/8 or port 443"), Match::All);
         assert_eq!(t("not host 1.2.3.4"), Match::Some);
         let undissected = FlowInfo { key: None, ..f };
-        assert_eq!(Expr::parse("host 1.2.3.4").unwrap().matches_flow(&undissected), Match::None);
+        assert_eq!(
+            Expr::parse("host 1.2.3.4")
+                .unwrap()
+                .matches_flow(&undissected),
+            Match::None
+        );
     }
 
     #[test]
@@ -715,20 +824,66 @@ mod tests {
     #[test]
     fn times_parse() {
         assert_eq!(parse_time("0").unwrap(), 0);
-        assert_eq!(parse_time("1426550408.25").unwrap(), 1_426_550_408_250_000_000);
-        assert_eq!(parse_time("2015-03-17T00:00:08Z").unwrap(), 1_426_550_408 * S);
-        assert_eq!(parse_time("2015-03-17T00:00:08").unwrap(), 1_426_550_408 * S);
+        assert_eq!(
+            parse_time("1426550408.25").unwrap(),
+            1_426_550_408_250_000_000
+        );
+        assert_eq!(
+            parse_time("2015-03-17T00:00:08Z").unwrap(),
+            1_426_550_408 * S
+        );
+        assert_eq!(
+            parse_time("2015-03-17T00:00:08").unwrap(),
+            1_426_550_408 * S
+        );
         assert_eq!(parse_time("2015-03-17").unwrap(), 1_426_550_400 * S);
         assert_eq!(parse_time("2000-02-29T12:30").unwrap(), 951_827_400 * S);
-        assert_eq!(parse_time("2015-03-17T00:00:08.000001").unwrap(), 1_426_550_408 * S + 1000);
-        for bad in ["2015-13-01", "2015-03-17T25:00", "2015-03", "yesterday", "1.2.3", "2015-03-17T10"] {
+        assert_eq!(
+            parse_time("2015-03-17T00:00:08.000001").unwrap(),
+            1_426_550_408 * S + 1000
+        );
+        for bad in [
+            "2015-13-01",
+            "2015-03-17T25:00",
+            "2015-03",
+            "yesterday",
+            "1.2.3",
+            "2015-03-17T10",
+        ] {
             assert!(parse_time(bad).is_err(), "{bad}");
         }
-        for ns in [0, 1_426_550_408_250_000_000, 951_827_400 * S, 4_102_444_799_999_999_999] {
-            assert_eq!(parse_time(&format_time(ns)).unwrap(), ns, "{}", format_time(ns));
+        for ns in [
+            0,
+            1_426_550_408_250_000_000,
+            951_827_400 * S,
+            4_102_444_799_999_999_999,
+        ] {
+            assert_eq!(
+                parse_time(&format_time(ns)).unwrap(),
+                ns,
+                "{}",
+                format_time(ns)
+            );
         }
-        assert_eq!(format_time(1_426_550_408_250_000_000), "2015-03-17T00:00:08.25Z");
+        assert_eq!(
+            format_time(1_426_550_408_250_000_000),
+            "2015-03-17T00:00:08.25Z"
+        );
         let toks = tokens("(bytes>=1M)and time 2015-03-17T10:00..2015-03-17T11:00");
-        assert_eq!(toks, ["(", "bytes", ">=", "1M", ")", "and", "time", "2015-03-17T10:00", "..", "2015-03-17T11:00"]);
+        assert_eq!(
+            toks,
+            [
+                "(",
+                "bytes",
+                ">=",
+                "1M",
+                ")",
+                "and",
+                "time",
+                "2015-03-17T10:00",
+                "..",
+                "2015-03-17T11:00"
+            ]
+        );
     }
 }
