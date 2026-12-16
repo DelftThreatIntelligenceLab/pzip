@@ -2,6 +2,7 @@
 //! (`capture.pcap.gz`), recognised by content, not by name.
 
 use anyhow::{Context, Result};
+use libpzip::pcap::{MAGIC_LEN, Magic};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -14,16 +15,13 @@ pub enum Wrapper {
 }
 
 impl Wrapper {
-    /// From the first bytes of a file.
-    fn sniff(head: &[u8]) -> Option<Wrapper> {
-        if head.starts_with(&[0x1f, 0x8b]) {
-            Some(Wrapper::Gzip)
-        } else if head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0]) {
-            Some(Wrapper::Xz)
-        } else if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-            Some(Wrapper::Zstd)
-        } else {
-            None
+    /// The wrapper a file with this magic number is in, if any.
+    fn from_magic(m: Magic) -> Option<Wrapper> {
+        match m {
+            Magic::Gzip => Some(Wrapper::Gzip),
+            Magic::Xz => Some(Wrapper::Xz),
+            Magic::Zstd => Some(Wrapper::Zstd),
+            _ => None,
         }
     }
 
@@ -62,21 +60,11 @@ pub enum Kind {
     Pcap,
     /// A classic pcap inside gzip, xz or zstd.
     Wrapped(Wrapper),
-    /// Gzip, xz or zstd around something else; `pcapng` if that is a pcapng.
-    WrappedOther { wrapper: Wrapper, pcapng: bool },
+    /// Gzip, xz or zstd around something else: `inner` is what (`Unknown`
+    /// also when it cannot be decompressed).
+    WrappedOther { wrapper: Wrapper, inner: Magic },
     /// Anything else, including a file that cannot be read.
     Other,
-}
-
-/// Whether `m` starts with a classic pcap magic number (either byte order, µs or ns).
-fn is_pcap_magic(m: &[u8]) -> bool {
-    matches!(
-        m,
-        [0xa1, 0xb2, 0xc3, 0xd4, ..]
-            | [0xd4, 0xc3, 0xb2, 0xa1, ..]
-            | [0xa1, 0xb2, 0x3c, 0x4d, ..]
-            | [0x4d, 0x3c, 0xb2, 0xa1, ..]
-    )
 }
 
 /// Reads up to `buf.len()` bytes, fewer only at the end of `r`.
@@ -98,27 +86,26 @@ pub fn kind(path: &Path) -> Kind {
     let Ok(mut f) = std::fs::File::open(path) else {
         return Kind::Other;
     };
-    let mut head = [0u8; 6];
+    let mut head = [0u8; MAGIC_LEN];
     let Ok(n) = read_full(&mut f, &mut head) else {
         return Kind::Other;
     };
-    if is_pcap_magic(&head[..n]) {
+    let magic = Magic::of(&head[..n]);
+    if magic == Magic::Pcap {
         return Kind::Pcap;
     }
-    let Some(wrapper) = Wrapper::sniff(&head[..n]) else {
+    let Some(wrapper) = Wrapper::from_magic(magic) else {
         return Kind::Other;
     };
-    let mut inner = [0u8; 4];
-    let got = std::fs::File::open(path)
+    let mut inner = [0u8; MAGIC_LEN];
+    let inner = std::fs::File::open(path)
         .map_err(anyhow::Error::from)
         .and_then(|f| wrapper.reader(BufReader::new(f)))
-        .and_then(|mut r| Ok(read_full(&mut r, &mut inner)?));
-    match got {
-        Ok(4) if is_pcap_magic(&inner) => Kind::Wrapped(wrapper),
-        _ => Kind::WrappedOther {
-            wrapper,
-            pcapng: inner == [0x0a, 0x0d, 0x0d, 0x0a],
-        },
+        .and_then(|mut r| Ok(read_full(&mut r, &mut inner)?))
+        .map_or(Magic::Unknown, |n| Magic::of(&inner[..n]));
+    match inner {
+        Magic::Pcap => Kind::Wrapped(wrapper),
+        inner => Kind::WrappedOther { wrapper, inner },
     }
 }
 
@@ -187,20 +174,11 @@ mod tests {
     }
 
     #[test]
-    fn sniffs_the_formats() {
-        assert_eq!(
-            Wrapper::sniff(&[0x1f, 0x8b, 8, 0, 0, 0]),
-            Some(Wrapper::Gzip)
-        );
-        assert_eq!(
-            Wrapper::sniff(&[0xfd, b'7', b'z', b'X', b'Z', 0]),
-            Some(Wrapper::Xz)
-        );
-        assert_eq!(
-            Wrapper::sniff(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0]),
-            Some(Wrapper::Zstd)
-        );
-        assert_eq!(Wrapper::sniff(&[0xd4, 0xc3, 0xb2, 0xa1, 0, 0]), None);
-        assert_eq!(Wrapper::sniff(&[0x1f]), None);
+    fn wrappers_from_magic() {
+        assert_eq!(Wrapper::from_magic(Magic::Gzip), Some(Wrapper::Gzip));
+        assert_eq!(Wrapper::from_magic(Magic::Xz), Some(Wrapper::Xz));
+        assert_eq!(Wrapper::from_magic(Magic::Zstd), Some(Wrapper::Zstd));
+        assert_eq!(Wrapper::from_magic(Magic::Pcap), None);
+        assert_eq!(Wrapper::from_magic(Magic::Pcapng), None);
     }
 }

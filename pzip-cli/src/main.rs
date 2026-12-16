@@ -555,20 +555,9 @@ fn compress_any(
 ) -> Result<Compressed> {
     match kind {
         input::Kind::Wrapped(w) => compress_wrapped(input, w, out, opts, args, rm, cap),
-        input::Kind::WrappedOther { wrapper, pcapng } => {
-            if pcapng {
-                bail!(
-                    "{}: {} data holding a pcapng file, and pzip reads only classic pcap; convert \
-                     it first, e.g. `editcap -F pcap in.pcapng out.pcap`",
-                    input.display(),
-                    wrapper.name()
-                )
-            }
-            bail!(
-                "{}: {} data, but not a classic pcap inside",
-                input.display(),
-                wrapper.name()
-            )
+        input::Kind::WrappedOther { wrapper, inner } => {
+            let e = inner.check().expect_err("a pcap inside is Kind::Wrapped");
+            bail!("{}: inside {}: {e}", input.display(), wrapper.name())
         }
         input::Kind::Pcap | input::Kind::Other => compress_file(input, out, opts, args, rm, cap),
     }
