@@ -2,6 +2,7 @@
 
 mod bench;
 mod compare;
+mod input;
 
 mod memory;
 
@@ -88,12 +89,17 @@ struct Cli {
 enum Cmd {
     #[command(visible_alias = "c")]
     /// Compress a pcap file into a .pz archive, or every pcap in a directory tree.
+    ///
+    /// A pcap compressed with gzip, xz or zstd (capture.pcap.gz) is converted directly: it is
+    /// decompressed to a temporary file (in --tmp-dir, which needs room for the pcap) and
+    /// becomes capture.pcap.pz.
     Compress {
-        /// A pcap file, or a directory: every pcap below it (recognised by content, not name) is
-        /// compressed to <name>.pz.
+        /// A pcap file, or a directory: every pcap below it, also inside gzip, xz or zstd
+        /// (recognised by content, not name), is compressed to <name>.pz.
         input: PathBuf,
         /// Output file; for a directory, the directory to recreate the tree in (created if needed).
-        /// Default: <input>.pz, or next to each pcap.
+        /// Default: <input>.pz, or next to each pcap; a .gz, .xz or .zst extension is dropped
+        /// first.
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Keep the originals. By default, as with xz, each original is deleted once its archive
@@ -267,8 +273,9 @@ struct CompressArgs {
     /// the same either way.
     #[arg(short = 'M', long, value_parser = parse_size)]
     memory: Option<usize>,
-    /// Where temporary files go when the capture does not fit in memory (removed when done).
-    /// Default: next to the output.
+    /// Where temporary files go: on-disk sorts when the capture does not fit in memory, and the
+    /// decompressed pcap of a gzip, xz or zstd input (removed when done). Default: next to the
+    /// output.
     #[arg(long, value_name = "DIR")]
     tmp_dir: Option<PathBuf>,
 }
@@ -404,21 +411,6 @@ fn with_pz(path: &Path) -> PathBuf {
     p.into()
 }
 
-/// Whether the file starts with a pcap magic number (either byte order, µs or ns).
-fn is_pcap(path: &Path) -> bool {
-    let mut magic = [0u8; 4];
-    std::fs::File::open(path)
-        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
-        .is_ok()
-        && matches!(
-            magic,
-            [0xa1, 0xb2, 0xc3, 0xd4]
-                | [0xd4, 0xc3, 0xb2, 0xa1]
-                | [0xa1, 0xb2, 0x3c, 0x4d]
-                | [0x4d, 0x3c, 0xb2, 0xa1]
-        )
-}
-
 struct Compressed {
     raw: usize,
     out: usize,
@@ -463,9 +455,10 @@ fn compress_file(
     trace.phase("map file");
     let mut tmp = out.as_os_str().to_owned();
     tmp.push(".partial");
-    let tmp = PathBuf::from(tmp);
-    let file =
-        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    // Removed on failure; after the rename below there is nothing left to remove.
+    let tmp = input::TempFile(PathBuf::from(tmp));
+    let tmp = &tmp.0;
+    let file = std::fs::File::create(tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
     let (size, packets) = if args.strip_tls {
         let mut pcap = PcapFile::parse(&raw).with_context(|| input.display().to_string())?;
@@ -489,7 +482,7 @@ fn compress_file(
     w.into_inner()
         .map_err(|e| e.into_error())
         .with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, out)
+    std::fs::rename(tmp, out)
         .with_context(|| format!("renaming {} to {}", tmp.display(), out.display()))?;
     trace.phase("write file");
     if rm {
@@ -521,6 +514,73 @@ fn compress_file(
         out: size as usize,
         packets,
     })
+}
+
+/// Compress a pcap inside gzip, xz or zstd. It is decompressed to a temporary
+/// file in `--tmp-dir` (or next to `out`), which is compressed and, with `rm`,
+/// verified against the archive like any pcap; only then is `input` deleted.
+fn compress_wrapped(
+    input: &Path,
+    wrapper: input::Wrapper,
+    out: &Path,
+    opts: &Options,
+    args: &CompressArgs,
+    rm: bool,
+    cap: usize,
+) -> Result<Compressed> {
+    let name = out.file_name().context("output has no file name")?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    // `.partial`, so that a directory walk never takes it for a capture.
+    tmp_name.push(".pcap.partial");
+    let tmp = input::TempFile(tmp_parent(&args.tmp_dir, out).join(tmp_name));
+    input::unwrap_to(input, wrapper, &tmp.0)?;
+    let r = compress_file(&tmp.0, out, opts, args, rm, cap)
+        .with_context(|| format!("{} ({})", input.display(), wrapper.name()))?;
+    if rm {
+        std::fs::remove_file(input).with_context(|| format!("removing {}", input.display()))?;
+    }
+    Ok(r)
+}
+
+/// Compress the capture `input` holds, as found by `input::kind`.
+fn compress_any(
+    input: &Path,
+    kind: input::Kind,
+    out: &Path,
+    opts: &Options,
+    args: &CompressArgs,
+    rm: bool,
+    cap: usize,
+) -> Result<Compressed> {
+    match kind {
+        input::Kind::Wrapped(w) => compress_wrapped(input, w, out, opts, args, rm, cap),
+        input::Kind::WrappedOther { wrapper, pcapng } => {
+            if pcapng {
+                bail!(
+                    "{}: {} data holding a pcapng file, and pzip reads only classic pcap; convert \
+                     it first, e.g. `editcap -F pcap in.pcapng out.pcap`",
+                    input.display(),
+                    wrapper.name()
+                )
+            }
+            bail!(
+                "{}: {} data, but not a classic pcap inside",
+                input.display(),
+                wrapper.name()
+            )
+        }
+        input::Kind::Pcap | input::Kind::Other => compress_file(input, out, opts, args, rm, cap),
+    }
+}
+
+/// The default archive name for `input`: `<input>.pz`, without the extension
+/// of a gzip, xz or zstd input (`capture.pcap.gz` → `capture.pcap.pz`).
+fn default_out(input: &Path, kind: input::Kind) -> PathBuf {
+    match kind {
+        input::Kind::Wrapped(w) => with_pz(&input::unwrapped_name(input, w)),
+        _ => with_pz(input),
+    }
 }
 
 /// The directory for temporary files: `--tmp-dir`, or the one `out` is in.
@@ -633,12 +693,16 @@ fn compress_tree(
             archives += 1;
             continue;
         }
-        if !is_pcap(&input) {
+        let kind = input::kind(&input);
+        if !matches!(kind, input::Kind::Pcap | input::Kind::Wrapped(_)) {
             other += 1;
             continue;
         }
         let rel = input.strip_prefix(root).expect("walked below root");
-        let out = with_pz(&out_dir.map_or_else(|| input.clone(), |o| o.join(rel)));
+        let out = default_out(
+            &out_dir.map_or_else(|| input.clone(), |o| o.join(rel)),
+            kind,
+        );
         if out.exists() && !force {
             eprintln!(
                 "skipped {}: {} exists (--force overwrites)",
@@ -652,7 +716,7 @@ fn compress_tree(
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        match compress_file(&input, &out, opts, args, rm, cap) {
+        match compress_any(&input, kind, &out, opts, args, rm, cap) {
             Ok(r) => {
                 println!(
                     "{}\t{} -> {} bytes\t{:.2}x",
@@ -732,8 +796,9 @@ fn main() -> Result<()> {
             if input.is_dir() {
                 compress_tree(&input, output.as_deref(), &opts, &args, rm, force, cap)?;
             } else {
-                let out = output.unwrap_or_else(|| with_pz(&input));
-                let r = compress_file(&input, &out, &opts, &args, rm, cap)?;
+                let kind = input::kind(&input);
+                let out = output.unwrap_or_else(|| default_out(&input, kind));
+                let r = compress_any(&input, kind, &out, &opts, &args, rm, cap)?;
                 eprintln!(
                     "{} -> {}: {} -> {} bytes ({:.2}x, {} packets){}",
                     input.display(),
