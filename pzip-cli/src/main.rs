@@ -18,9 +18,12 @@ use libpzip::filter::{Expr, Match, format_time};
 use libpzip::pcap::{Capture, PcapFile, PcapView};
 use std::path::{Path, PathBuf};
 
+// Section headings carry the ANSI bold + underline that clap's default style gives its own
+// headings ("Usage:", "Options:"); clap strips the codes when colour is off (pipe, NO_COLOR).
+
 /// Shown after `pzip --help`: the common tasks and the defaults that surprise.
 const MAIN_AFTER_HELP: &str = "\
-Examples:
+\x1b[1m\x1b[4mExamples:\x1b[0m
   pzip compress capture.pcap                    writes capture.pcap.pz, deletes capture.pcap
   pzip compress -k capture.pcap                 ... and keeps capture.pcap
   pzip compress captures/ -o archive/           every pcap below captures/, tree recreated in archive/
@@ -30,7 +33,7 @@ Examples:
   pzip search -f \"host 198.51.100.7\" archive/   prints the archives that contain the host
   pzip merge a.pz b.pz -o ab.pz                 one archive, packets in timestamp order
 
-Notes:
+\x1b[1m\x1b[4mNotes:\x1b[0m
   Input must be a classic pcap; convert pcapng first: editcap -F pcap in.pcapng out.pcap
   compress deletes each original after verifying its archive, unless -k (or --strip-tls).
   Filters (-f) are described in `pzip decompress --help`.
@@ -38,7 +41,7 @@ Notes:
 
 /// Shown after the long help (`--help`) of every command that takes a filter.
 const FILTER_HELP: &str = "\
-Filter language (-f):
+\x1b[1m\x1b[4mFilter language (-f):\x1b[0m
   Predicates combined with and, or, not and parentheses.
   host IP, net CIDR, port N       flows with this endpoint, in either direction
   proto tcp|udp|icmp|icmp6|N      flows of this protocol
@@ -56,7 +59,7 @@ Filter language (-f):
   Everything except time, src and dst is decided from the flow index, without
   decompressing packets, so those filters are the fastest.
 
-Filter examples:
+\x1b[1m\x1b[4mFilter examples:\x1b[0m
   -f \"host 10.0.0.1 and (port 443 or proto udp)\"
   -f \"src net 10.0.0.0/8 and dst port 53\"
   -f \"proto tcp and bytes > 10M\"
