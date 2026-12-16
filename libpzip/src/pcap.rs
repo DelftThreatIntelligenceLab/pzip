@@ -53,8 +53,76 @@ pub struct Format {
     pub linktype: u32,
 }
 
+/// What a file holds, judged from its first [`MAGIC_LEN`] bytes: a classic
+/// pcap, which is what [`Format::parse`] accepts, or what it most often gets
+/// instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Magic {
+    /// A classic pcap (either byte order, µs or ns timestamps).
+    Pcap,
+    /// A pcapng file, which pzip does not read.
+    Pcapng,
+    Gzip,
+    Xz,
+    Zstd,
+    /// Anything else, including too few bytes to tell.
+    Unknown,
+}
+
+/// Bytes enough for [`Magic::of`] to tell every kind apart.
+pub const MAGIC_LEN: usize = 6;
+
+impl Magic {
+    /// From the first bytes of a file.
+    pub fn of(head: &[u8]) -> Magic {
+        match head {
+            [0xa1, 0xb2, 0xc3, 0xd4, ..]
+            | [0xd4, 0xc3, 0xb2, 0xa1, ..]
+            | [0xa1, 0xb2, 0x3c, 0x4d, ..]
+            | [0x4d, 0x3c, 0xb2, 0xa1, ..] => Magic::Pcap,
+            [0x0a, 0x0d, 0x0d, 0x0a, ..] => Magic::Pcapng,
+            [0x1f, 0x8b, ..] => Magic::Gzip,
+            [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Magic::Xz,
+            [0x28, 0xb5, 0x2f, 0xfd, ..] => Magic::Zstd,
+            _ => Magic::Unknown,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Magic::Pcap => "pcap",
+            Magic::Pcapng => "pcapng",
+            Magic::Gzip => "gzip",
+            Magic::Xz => "xz",
+            Magic::Zstd => "zstd",
+            Magic::Unknown => "unknown",
+        }
+    }
+
+    /// `Ok` for a classic pcap; otherwise an error that says what the data is
+    /// instead.
+    pub fn check(self) -> Result<()> {
+        match self {
+            Magic::Pcap => Ok(()),
+            Magic::Pcapng => bail!(
+                "a pcapng file, and pzip reads only classic pcap; convert it first, e.g. \
+                 `editcap -F pcap in.pcapng out.pcap`"
+            ),
+            Magic::Gzip | Magic::Xz | Magic::Zstd => bail!(
+                "{}-compressed data, not a classic pcap; decompress it first",
+                self.name()
+            ),
+            Magic::Unknown => bail!("not a classic pcap file (no pcap magic number)"),
+        }
+    }
+}
+
 impl Format {
     pub fn parse(h: &[u8]) -> Result<Format> {
+        if h.is_empty() {
+            bail!("empty file, not a pcap");
+        }
+        Magic::of(h).check()?;
         if h.len() < GLOBAL_HEADER_LEN {
             bail!("file too short for a pcap header");
         }
@@ -65,11 +133,7 @@ impl Format {
             (0xa1b23c4d, _) => (false, true),
             (_, 0xa1b2c3d4) => (true, false),
             (_, 0xa1b23c4d) => (true, true),
-            _ if le == 0x0a0d0d0a => bail!(
-                "this is a pcapng file, and pzip reads only classic pcap; convert it first, \
-                 e.g. `editcap -F pcap in.pcapng out.pcap`"
-            ),
-            _ => bail!("not a classic pcap file (pcapng is not supported)"),
+            _ => unreachable!("checked by Magic::check"),
         };
         let f = Format {
             big_endian,
@@ -338,4 +402,40 @@ pub fn make_header(big_endian: bool, nanos: bool, linktype: u32) -> [u8; GLOBAL_
     f.put_u32(&mut out, 262_144);
     f.put_u32(&mut out, linktype);
     out.try_into().unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magic_tells_the_formats_apart() {
+        for (be, ns) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(Magic::of(&make_header(be, ns, 1)), Magic::Pcap);
+        }
+        assert_eq!(Magic::of(&[0x0a, 0x0d, 0x0d, 0x0a, 0, 0]), Magic::Pcapng);
+        assert_eq!(Magic::of(&[0x1f, 0x8b, 8, 0, 0, 0]), Magic::Gzip);
+        assert_eq!(Magic::of(&[0xfd, b'7', b'z', b'X', b'Z', 0]), Magic::Xz);
+        assert_eq!(Magic::of(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0]), Magic::Zstd);
+        assert_eq!(Magic::of(&[0xfd, b'7', b'z']), Magic::Unknown);
+        assert_eq!(Magic::of(&[0x1f]), Magic::Unknown);
+        assert_eq!(Magic::of(b"hello"), Magic::Unknown);
+    }
+
+    #[test]
+    fn parse_errors_say_what_the_data_is() {
+        let err = |h: &[u8]| Format::parse(h).unwrap_err().to_string();
+        assert!(err(&[0x0a, 0x0d, 0x0d, 0x0a, 0, 0]).contains("pcapng"));
+        assert!(err(&[0x1f, 0x8b, 8, 0, 0, 0]).contains("gzip-compressed"));
+        assert!(err(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0]).contains("zstd-compressed"));
+        assert!(err(b"hello").contains("not a classic pcap"));
+        assert!(err(b"").contains("empty"));
+        assert!(err(&make_header(false, false, 1)[..10]).contains("too short"));
+        assert_eq!(
+            Format::parse(&make_header(true, true, 101))
+                .unwrap()
+                .linktype,
+            101
+        );
+    }
 }

@@ -169,3 +169,163 @@ fn bench_json_output() {
     assert_eq!(reports.len(), 2);
     assert_eq!(reports[0]["results"][0]["tool"], "pzip ht");
 }
+
+/// `data` compressed in each format `pzip compress` reads directly.
+fn wrapped(data: &[u8]) -> [(&'static str, Vec<u8>); 3] {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(data).unwrap();
+    [
+        ("gz", gz.finish().unwrap()),
+        ("xz", xz2::read::XzEncoder::new(data, 6).bytes_all()),
+        ("zst", zstd::encode_all(data, 3).unwrap()),
+    ]
+}
+
+trait ReadAll {
+    fn bytes_all(self) -> Vec<u8>;
+}
+
+impl<R: std::io::Read> ReadAll for R {
+    fn bytes_all(mut self) -> Vec<u8> {
+        let mut v = Vec::new();
+        self.read_to_end(&mut v).unwrap();
+        v
+    }
+}
+
+/// The files directly in `dir`, by name.
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn compress_gzip_xz_and_zstd_pcaps_directly() {
+    let pcap = std::fs::read(testdata("synth-web.pcap")).unwrap();
+    for (ext, data) in wrapped(&pcap) {
+        let dir =
+            std::env::temp_dir().join(format!("pzip-cli-wrapped-{ext}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join(format!("web.pcap.{ext}"));
+        std::fs::write(&input, &data).unwrap();
+
+        // -k: the compressed original stays, the extension is dropped from the archive name.
+        let (ok, err) = pzip(&["compress", "-k", s(&input)]);
+        assert!(ok, "{ext}: {err}");
+        assert!(restores(&dir.join("web.pcap.pz"), &pcap), "{ext}");
+        let mut expected = vec![format!("web.pcap.{ext}"), "web.pcap.pz".to_string()];
+        expected.sort();
+        assert_eq!(names(&dir), expected, "{ext}: no temporary files left");
+
+        // Without -k the original goes once the archive is verified.
+        std::fs::remove_file(dir.join("web.pcap.pz")).unwrap();
+        let (ok, err) = pzip(&["compress", s(&input)]);
+        assert!(ok && err.contains("original removed"), "{ext}: {err}");
+        assert_eq!(names(&dir), ["web.pcap.pz"], "{ext}");
+        assert!(restores(&dir.join("web.pcap.pz"), &pcap), "{ext}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn compress_a_tree_with_compressed_pcaps() {
+    let root = tree("wrapped");
+    std::fs::remove_file(root.join("a/broken.pcap")).unwrap();
+    let dns = std::fs::read(testdata("synth-dns.pcap")).unwrap();
+    let [(_, gz), (_, xz), (_, zst)] = wrapped(&dns);
+    std::fs::write(root.join("a/d.pcap.gz"), gz).unwrap();
+    std::fs::write(root.join("a/b/d.xz"), xz).unwrap();
+    // No telling extension: recognised by content, named <name>.pz.
+    std::fs::write(root.join("a/b/rotated.1"), zst).unwrap();
+    // Compressed, but not a capture: left alone.
+    let [(_, text), _, _] = wrapped(b"not a capture at all");
+    std::fs::write(root.join("notes.txt.gz"), text).unwrap();
+    let out = root.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    let (ok, err) = pzip(&["compress", "-k", s(&root), "-o", s(&out)]);
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("5 pcaps compressed") && err.contains("2 other files"),
+        "{err}"
+    );
+    for pz in ["a/d.pcap.pz", "a/b/d.pz", "a/b/rotated.1.pz"] {
+        assert!(restores(&out.join(pz), &dns), "{pz}");
+    }
+    assert!(!out.join("notes.txt.gz.pz").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn clashing_names_in_a_tree_do_not_overwrite_each_other() {
+    // x.pcap and x.pcap.gz both default to x.pcap.pz. Even with --force and
+    // the originals removed, each capture must end up in its own archive.
+    let dir = std::env::temp_dir().join(format!("pzip-cli-clash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dns = std::fs::read(testdata("synth-dns.pcap")).unwrap();
+    let web = std::fs::read(testdata("synth-web.pcap")).unwrap();
+    let bulk = std::fs::read(testdata("synth-bulk.pcap")).unwrap();
+    std::fs::write(dir.join("x.pcap"), &dns).unwrap();
+    let [(_, gz), _, _] = wrapped(&web);
+    std::fs::write(dir.join("x.pcap.gz"), gz).unwrap();
+    // x.pcap.gz.xz defaults to x.pcap.gz.pz, the fallback of x.pcap.gz.
+    let [_, (_, xz), _] = wrapped(&bulk);
+    std::fs::write(dir.join("x.pcap.gz.xz"), xz).unwrap();
+    for force in [false, true] {
+        let mut args = vec!["compress", "-k", s(&dir)];
+        if force {
+            args.push("--force");
+        }
+        let (ok, err) = pzip(&args);
+        assert!(ok, "{err}");
+        assert!(err.contains("x.pcap.pz is taken by another file"), "{err}");
+        assert!(
+            err.contains("x.pcap.gz.pz is taken by another file"),
+            "{err}"
+        );
+    }
+    let (ok, err) = pzip(&["compress", "--force", s(&dir)]);
+    assert!(ok, "{err}");
+    assert!(err.contains("3 pcaps compressed"), "{err}");
+    assert_eq!(
+        names(&dir),
+        ["x.pcap.gz.pz", "x.pcap.gz.xz.pz", "x.pcap.pz"]
+    );
+    assert!(restores(&dir.join("x.pcap.pz"), &dns));
+    assert!(restores(&dir.join("x.pcap.gz.pz"), &web));
+    assert!(restores(&dir.join("x.pcap.gz.xz.pz"), &bulk));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compressed_pcapng_and_other_data_are_refused() {
+    let dir = std::env::temp_dir().join(format!("pzip-cli-wrapped-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut pcapng = vec![0x0a, 0x0d, 0x0d, 0x0a];
+    pcapng.extend_from_slice(&[0; 60]);
+    let [(_, ng), _, _] = wrapped(&pcapng);
+    std::fs::write(dir.join("c.pcapng.gz"), ng).unwrap();
+    let (ok, err) = pzip(&["compress", s(&dir.join("c.pcapng.gz"))]);
+    assert!(
+        !ok && err.contains("pcapng") && err.contains("editcap"),
+        "{err}"
+    );
+    let [_, (_, xz), _] = wrapped(b"hello");
+    std::fs::write(dir.join("t.xz"), xz).unwrap();
+    let (ok, err) = pzip(&["compress", s(&dir.join("t.xz"))]);
+    assert!(!ok && err.contains("not a classic pcap"), "{err}");
+    assert_eq!(
+        names(&dir),
+        ["c.pcapng.gz", "t.xz"],
+        "inputs kept, nothing written"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
