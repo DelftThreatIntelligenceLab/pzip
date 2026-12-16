@@ -18,11 +18,66 @@ use libpzip::filter::{Expr, Match, format_time};
 use libpzip::pcap::{Capture, PcapFile, PcapView};
 use std::path::{Path, PathBuf};
 
+// Section headings carry the ANSI bold + underline that clap's default style gives its own
+// headings ("Usage:", "Options:"); clap strips the codes when colour is off (pipe, NO_COLOR).
+
+/// Shown after `pzip --help`: the common tasks and the defaults that surprise.
+const MAIN_AFTER_HELP: &str = "\
+\x1b[1m\x1b[4mExamples:\x1b[0m
+  pzip compress capture.pcap                    writes capture.pcap.pz, deletes capture.pcap
+  pzip compress -k capture.pcap                 ... and keeps capture.pcap
+  pzip compress captures/ -o archive/           every pcap below captures/, tree recreated in archive/
+  pzip decompress capture.pcap.pz               writes capture.pcap, keeps the archive
+  pzip decompress capture.pcap.pz -o dns.pcap -f \"port 53\"
+  pzip info capture.pcap.pz --flows -f \"host 10.0.0.5\"
+  pzip search -f \"host 198.51.100.7\" archive/   prints the archives that contain the host
+  pzip merge a.pz b.pz -o ab.pz                 one archive, packets in timestamp order
+
+\x1b[1m\x1b[4mNotes:\x1b[0m
+  Input must be a classic pcap; convert pcapng first: editcap -F pcap in.pcapng out.pcap
+  compress deletes each original after verifying its archive, unless -k (or --strip-tls).
+  Filters (-f) are described in `pzip decompress --help`.
+  Exit status: 0 on success, 1 on an error or when `search` finds nothing, 2 on a usage error.";
+
+/// Shown after the long help (`--help`) of every command that takes a filter.
+const FILTER_HELP: &str = "\
+\x1b[1m\x1b[4mFilter language (-f):\x1b[0m
+  Predicates combined with and, or, not and parentheses.
+  host IP, net CIDR, port N       flows with this endpoint, in either direction
+  proto tcp|udp|icmp|icmp6|N      flows of this protocol
+  src | dst before host/net/port  single packets by sender or receiver, as in BPF
+  packets CMP N  (pkts)           flows by packet count
+  bytes CMP SIZE                  flows by captured bytes; SIZE takes K, M, G (x1024)
+  duration CMP SPAN  (dur)        flows by first-to-last packet time; SPAN takes
+                                  ns, us, ms, s (default), m, h, d
+  start CMP TIME, end CMP TIME    flows by the time of their first or last packet
+  time CMP TIME, time FROM .. TO  single packets by timestamp (FROM <= t < TO)
+  CMP is =, !=, <, <=, > or >=. TIME is UTC: 2015-04-01, 2015-04-01T17:30,
+  2015-04-01T17:30:05.25Z, or Unix seconds (1427909030.5).
+  Packets that could not be dissected (ARP etc.) match only time and negations.
+
+  Everything except time, src and dst is decided from the flow index, without
+  decompressing packets, so those filters are the fastest.
+
+\x1b[1m\x1b[4mFilter examples:\x1b[0m
+  -f \"host 10.0.0.1 and (port 443 or proto udp)\"
+  -f \"src net 10.0.0.0/8 and dst port 53\"
+  -f \"proto tcp and bytes > 10M\"
+  -f \"dur > 5m or packets > 10000\"
+  -f \"time 2015-04-01T17:30 .. 2015-04-01T17:35\"";
+
 #[derive(Parser)]
 #[command(
     name = "pzip",
     version = env!("PZIP_VERSION"),
-    about = "Flow-aware pcap compression on top of zstd and xz"
+    about = "Flow-aware pcap compression on top of zstd and xz",
+    long_about = "Flow-aware pcap compression on top of zstd and xz.\n\n\
+        pzip compresses classic pcap files into .pz archives that are smaller, and faster to \
+        produce, than with the codecs alone. Each archive keeps a flow index, so you can list \
+        flows, decompress only the flows matching a filter, and search many archives for a host \
+        or time window without decompressing them. Decompression restores the capture byte for \
+        byte (unless it was compressed with --strip-tls).",
+    after_help = MAIN_AFTER_HELP
 )]
 struct Cli {
     #[command(subcommand)]
@@ -66,15 +121,16 @@ enum Cmd {
         #[command(flatten)]
         args: CompressArgs,
     },
-    /// Restore the pcap, optionally only the flows matching a filter.
-    #[command(visible_alias = "d")]
+    /// Restore the pcap, optionally only the flows matching a filter. The archive is kept.
+    #[command(visible_alias = "d", after_long_help = FILTER_HELP)]
     Decompress {
         input: PathBuf,
         /// Output path (default: <input> without .pz, or <input>.pcap).
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Filter, e.g. "host 10.0.0.1 and (port 443 or proto udp)", "bytes > 10M",
-        /// "time 2015-04-01T17:30 .. 2015-04-01T17:35" (see README, Filter language).
+        /// "time 2015-04-01T17:30 .. 2015-04-01T17:35" (the language is described at the end of
+        /// --help).
         #[arg(short, long)]
         filter: Option<String>,
         #[arg(short = 'j', long)]
@@ -88,7 +144,8 @@ enum Cmd {
         #[arg(long, value_name = "DIR")]
         tmp_dir: Option<PathBuf>,
     },
-    /// Show archive layout and, optionally, the flow table.
+    /// Show archive layout and, optionally, the flow table, without decompressing packets.
+    #[command(after_long_help = FILTER_HELP)]
     Info {
         input: PathBuf,
         /// List flows.
@@ -101,7 +158,8 @@ enum Cmd {
     /// Find the archives with packets matching a filter, among files and directories (searched
     /// recursively for *.pz). Prints their paths; -o also writes the matching packets.
     /// Archives whose summary (time span, address filter) rules the filter out are not opened.
-    /// Exits with 1 if nothing matches.
+    /// Paths go to standard output, counts to standard error. Exits with 1 if nothing matches.
+    #[command(after_long_help = FILTER_HELP)]
     Search {
         /// Filter, as for decompress, e.g. "host 198.51.100.7 and time 2015-04-01 .. 2015-04-02".
         #[arg(short, long)]

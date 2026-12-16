@@ -65,6 +65,10 @@ impl Format {
             (0xa1b23c4d, _) => (false, true),
             (_, 0xa1b2c3d4) => (true, false),
             (_, 0xa1b23c4d) => (true, true),
+            _ if le == 0x0a0d0d0a => bail!(
+                "this is a pcapng file, and pzip reads only classic pcap; convert it first, \
+                 e.g. `editcap -F pcap in.pcapng out.pcap`"
+            ),
             _ => bail!("not a classic pcap file (pcapng is not supported)"),
         };
         let f = Format {
