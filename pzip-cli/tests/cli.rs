@@ -263,6 +263,48 @@ fn compress_a_tree_with_compressed_pcaps() {
 }
 
 #[test]
+fn clashing_names_in_a_tree_do_not_overwrite_each_other() {
+    // x.pcap and x.pcap.gz both default to x.pcap.pz. Even with --force and
+    // the originals removed, each capture must end up in its own archive.
+    let dir = std::env::temp_dir().join(format!("pzip-cli-clash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dns = std::fs::read(testdata("synth-dns.pcap")).unwrap();
+    let web = std::fs::read(testdata("synth-web.pcap")).unwrap();
+    let bulk = std::fs::read(testdata("synth-bulk.pcap")).unwrap();
+    std::fs::write(dir.join("x.pcap"), &dns).unwrap();
+    let [(_, gz), _, _] = wrapped(&web);
+    std::fs::write(dir.join("x.pcap.gz"), gz).unwrap();
+    // x.pcap.gz.xz defaults to x.pcap.gz.pz, the fallback of x.pcap.gz.
+    let [_, (_, xz), _] = wrapped(&bulk);
+    std::fs::write(dir.join("x.pcap.gz.xz"), xz).unwrap();
+    for force in [false, true] {
+        let mut args = vec!["compress", "-k", s(&dir)];
+        if force {
+            args.push("--force");
+        }
+        let (ok, err) = pzip(&args);
+        assert!(ok, "{err}");
+        assert!(err.contains("x.pcap.pz is taken by another file"), "{err}");
+        assert!(
+            err.contains("x.pcap.gz.pz is taken by another file"),
+            "{err}"
+        );
+    }
+    let (ok, err) = pzip(&["compress", "--force", s(&dir)]);
+    assert!(ok, "{err}");
+    assert!(err.contains("3 pcaps compressed"), "{err}");
+    assert_eq!(
+        names(&dir),
+        ["x.pcap.gz.pz", "x.pcap.gz.xz.pz", "x.pcap.pz"]
+    );
+    assert!(restores(&dir.join("x.pcap.pz"), &dns));
+    assert!(restores(&dir.join("x.pcap.gz.pz"), &web));
+    assert!(restores(&dir.join("x.pcap.gz.xz.pz"), &bulk));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn compressed_pcapng_and_other_data_are_refused() {
     let dir = std::env::temp_dir().join(format!("pzip-cli-wrapped-bad-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

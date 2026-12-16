@@ -99,7 +99,7 @@ enum Cmd {
         input: PathBuf,
         /// Output file; for a directory, the directory to recreate the tree in (created if needed).
         /// Default: <input>.pz, or next to each pcap; a .gz, .xz or .zst extension is dropped
-        /// first.
+        /// first, unless another file in the tree already takes that name.
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Keep the originals. By default, as with xz, each original is deleted once its archive
@@ -672,8 +672,10 @@ fn compress_tree(
     let mut files = Vec::new();
     walk(root, &mut files)?;
     let (mut done, mut skipped, mut other, mut failed) = (0usize, 0usize, 0usize, 0usize);
-    let mut archives = 0usize;
+    let (mut archives, mut clashes) = (0usize, 0usize);
     let (mut raw_total, mut out_total) = (0usize, 0usize);
+    // The archives this run writes, or found already there.
+    let mut claimed = std::collections::HashSet::new();
     for input in files {
         if input
             .extension()
@@ -688,10 +690,32 @@ fn compress_tree(
             continue;
         }
         let rel = input.strip_prefix(root).expect("walked below root");
-        let out = default_out(
-            &out_dir.map_or_else(|| input.clone(), |o| o.join(rel)),
-            kind,
-        );
+        let base = out_dir.map_or_else(|| input.clone(), |o| o.join(rel));
+        let mut out = default_out(&base, kind);
+        // `x.pcap` and `x.pcap.gz` both default to `x.pcap.pz`. The second
+        // must not overwrite the first's archive (with --force), which may
+        // be all that is left of it: it keeps its whole name instead.
+        if claimed.contains(&out) {
+            let full = with_pz(&base);
+            if claimed.contains(&full) {
+                eprintln!(
+                    "skipped {}: {} and {} are taken by other files",
+                    input.display(),
+                    out.display(),
+                    full.display()
+                );
+                clashes += 1;
+                continue;
+            }
+            eprintln!(
+                "note: {}: {} is taken by another file; writing {}",
+                input.display(),
+                out.display(),
+                full.display()
+            );
+            out = full;
+        }
+        claimed.insert(out.clone());
         if out.exists() && !force {
             eprintln!(
                 "skipped {}: {} exists (--force overwrites)",
@@ -735,8 +759,13 @@ fn compress_tree(
     } else {
         String::new()
     };
+    let clashes = if clashes > 0 {
+        format!(", {clashes} skipped (name clash)")
+    } else {
+        String::new()
+    };
     eprintln!(
-        "{done} pcaps compressed{sizes}{}, {skipped} skipped (archive exists), {failed} failed; {archives} archives and {other} other files left alone",
+        "{done} pcaps compressed{sizes}{}, {skipped} skipped (archive exists){clashes}, {failed} failed; {archives} archives and {other} other files left alone",
         if rm { ", originals removed" } else { "" }
     );
     ensure!(failed == 0, "{failed} of {} pcaps failed", done + failed);
