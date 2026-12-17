@@ -1,5 +1,7 @@
 # pzip - Efficient, Searchable compression for network packets
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25322533.svg)](https://doi.org/10.5281/zenodo.25322533)
+
 Pzip is a compression library and CLI utility that improves the compression and
 searchability of classic PCAPs, offering consistent storage savings and speedup
 over a large variety of captures:
@@ -286,3 +288,23 @@ results and experiment log behind the format are not part of this repository.
 
 We have used AI extensively for writing code and evaluating various proposed
 layout techniques. 
+
+## Citing
+
+If you use our tool within a publication, please cite us:
+
+```bibtext 
+@software{harmgriffioen_2026_25322533,
+  author       = {HarmGriffioen and
+                  Zohar Cochavi},
+  title        = {DelftThreatIntelligenceLab/pzip: pzip 0.1.0: flow-
+                   aware, searchable compression for pcaps
+                  },
+  month        = dec,
+  year         = 2026,
+  publisher    = {Zenodo},
+  version      = {v0.1.0},
+  doi          = {10.5281/zenodo.25322533},
+  url          = {https://doi.org/10.5281/zenodo.25322533},
+}
+```
