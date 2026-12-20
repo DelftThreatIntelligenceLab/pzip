@@ -329,3 +329,22 @@ fn compressed_pcapng_and_other_data_are_refused() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn completions_cover_the_visible_subcommands() {
+    for shell in ["bash", "zsh", "fish", "elvish", "powershell"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_pzip"))
+            .args(["completions", shell])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{shell}");
+        let script = String::from_utf8(out.stdout).unwrap();
+        for cmd in ["compress", "decompress", "info", "search", "merge", "bench"] {
+            assert!(script.contains(cmd), "{shell}: {cmd}");
+        }
+        assert!(
+            !script.contains("explain"),
+            "{shell}: hidden subcommands stay hidden"
+        );
+    }
+}

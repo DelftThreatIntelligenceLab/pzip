@@ -236,6 +236,18 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = OrderArg::Flows)]
         order: OrderArg,
     },
+    #[command(
+        about = "Print a shell completion script for pzip's subcommands and options",
+        long_about = "Print a shell completion script for pzip's subcommands and options.\n\n\
+            The .deb package installs these already. Otherwise, for example:\n  \
+            bash: pzip completions bash > ~/.local/share/bash-completion/completions/pzip\n  \
+            zsh:  pzip completions zsh > ~/.zfunc/_pzip   (with ~/.zfunc in $fpath)\n  \
+            fish: pzip completions fish > ~/.config/fish/completions/pzip.fish"
+    )]
+    Completions {
+        /// The shell to write the script for.
+        shell: clap_complete::Shell,
+    },
 }
 
 /// Compression options shared by `compress` and `merge`.
@@ -780,6 +792,19 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
     std::fs::write(path, data).with_context(|| format!("writing {}", path.display()))
 }
 
+/// The command line as completions offer it: clap_complete also lists hidden
+/// subcommands, so they are left out here. The top level has no options of its
+/// own besides --help and --version, which clap adds to the rebuilt command.
+fn completion_command() -> clap::Command {
+    use clap::CommandFactory;
+    let full = Cli::command();
+    let visible = full.get_subcommands().filter(|c| !c.is_hide_set()).cloned();
+    clap::Command::new("pzip")
+        .version(env!("PZIP_VERSION"))
+        .about(full.get_about().cloned().unwrap_or_default())
+        .subcommands(visible)
+}
+
 fn main() -> Result<()> {
     // Die quietly on a closed pipe (`pzip search ... | head`), like other
     // command-line tools, instead of panicking in println!.
@@ -1077,6 +1102,14 @@ fn main() -> Result<()> {
                 &output,
                 &libpzip::explain::to_bytes(&libpzip::explain::explain(&pcap, order.into())),
             )?;
+        }
+        Cmd::Completions { shell } => {
+            clap_complete::generate(
+                shell,
+                &mut completion_command(),
+                "pzip",
+                &mut std::io::stdout(),
+            );
         }
     }
     Ok(())
