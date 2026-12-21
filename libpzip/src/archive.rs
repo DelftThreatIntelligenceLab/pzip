@@ -24,9 +24,10 @@ use crate::codec::{
 };
 use crate::dedup::{Ref, decode_refs, plan as dedup_plan, splice};
 use crate::delta::{DeltaCtx, addr_decode, addr_encode, checksum_decode, checksum_encode};
-use crate::dissect::{Dissection, dissect};
+use crate::dissect::{Dissection, Keying, dissect};
 use crate::filter::{Expr, FlowInfo, Match};
 use crate::flow::FlowKey;
+use crate::frag::{self, FragRec};
 use crate::hdrcol;
 use crate::pcap::{
     Capture, Format, GLOBAL_HEADER_LEN, Packet, PacketRef, PcapFile, RECORD_HEADER_LEN,
@@ -42,19 +43,23 @@ pub const VERSION: u8 = 7;
 const FOOTER_LEN: usize = 12;
 
 /// The input was transformed by `--strip-tls` (lossy) before compression.
-pub const F_TLS_STRIPPED: u16 = 1;
+pub const F_TLS_STRIPPED: u16 = 1 << 0;
 /// Timestamps use the split encoding (some fraction ≥ the time unit).
-pub const F_TS_SPLIT: u16 = 2;
+pub const F_TS_SPLIT: u16 = 1 << 1;
 /// Payload chunks shared between blocks live in the dedup store.
-pub const F_DEDUP: u16 = 4;
+pub const F_DEDUP: u16 = 1 << 2;
 /// Flows are stored in service order instead of first appearance.
-pub const F_SERVICE_ORDER: u16 = 8;
+pub const F_SERVICE_ORDER: u16 = 1 << 3;
 /// Header-side streams are xz (otherwise zstd).
-pub const F_HEADER_XZ: u16 = 16;
+pub const F_HEADER_XZ: u16 = 1 << 4;
 /// Payload-side streams are xz (otherwise zstd).
-pub const F_PAYLOAD_XZ: u16 = 32;
+pub const F_PAYLOAD_XZ: u16 = 1 << 5;
+/// The ports of truncated TCP/UDP headers are read (`Keying::partial_l4`).
+pub const F_PARTIAL_L4: u16 = 1 << 6;
+/// IP fragments are keyed with their datagram's ports (`Keying::frag_flows`).
+pub const F_FRAG_FLOWS: u16 = 1 << 7;
 /// Every flag a v7 reader knows; others must be zero.
-pub const F_KNOWN: u16 = 63;
+pub const F_KNOWN: u16 = (1 << 8) - 1;
 /// Raw bytes per dedup store block.
 pub(crate) const STORE_BLOCK: usize = 1 << 20;
 /// Global streams: flow ids, flow index, dedup chunk lengths.
@@ -145,6 +150,8 @@ pub struct Options {
     /// trades speed for memory: each one in flight holds the coder's match
     /// finder and the block's uncompressed streams. The output does not change.
     pub memory_limit: usize,
+    /// How packets without a complete TCP/UDP header are keyed.
+    pub keying: Keying,
 }
 
 impl Default for Options {
@@ -159,6 +166,7 @@ impl Default for Options {
             tls_stripped: false,
             header_nice_len: None,
             memory_limit: 0,
+            keying: Keying::ALL,
         }
     }
 }
@@ -267,36 +275,150 @@ fn to_ns(ts: u64, unit: u64) -> u64 {
     ts.saturating_mul(1_000_000_000 / unit)
 }
 
+/// Packets the archive's keying leaves without ports although they could be
+/// keyed with them: what compression warns about when an option is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unkeyed {
+    /// Unfragmented TCP/UDP packets with a truncated header that holds the
+    /// ports: `partial_l4` off.
+    pub partial: u64,
+    /// IP fragments of TCP/UDP datagrams, later ones and first ones with
+    /// the ports captured: `frag_flows` off.
+    pub frags: u64,
+}
+
+impl Unkeyed {
+    /// Count packet `data` with dissection `d`.
+    pub(crate) fn count(&mut self, d: &Dissection, data: &[u8], keying: Keying) {
+        self.partial += d.ports_unread() as u64;
+        self.frags += (!keying.frag_flows
+            && (d.later_fragment() || d.first_fragment_ports(data).is_some()))
+            as u64;
+    }
+
+    pub(crate) fn add(&mut self, o: Unkeyed) {
+        self.partial += o.partial;
+        self.frags += o.frags;
+    }
+}
+
+/// The fragment record of packet `data` (index `idx`, time `ts`), if
+/// `frag_flows` matches it.
+pub(crate) fn frag_rec(
+    d: &Dissection,
+    data: &[u8],
+    keying: Keying,
+    ts: u64,
+    idx: u64,
+) -> Option<FragRec> {
+    keying
+        .frag_flows
+        .then(|| frag::frag_key(d, data))
+        .flatten()
+        .map(|(key, ports)| FragRec {
+            key,
+            ts,
+            idx,
+            ports,
+        })
+}
+
 /// Flow ids (in order of first appearance) for every packet, and the flows.
-pub fn flow_table<C: Capture + ?Sized>(pcap: &C, dis: &[Dissection]) -> (Vec<u32>, Vec<FlowEntry>) {
+/// `dis` are the packets' dissections with `keying`.
+pub fn flow_table<C: Capture + ?Sized>(
+    pcap: &C,
+    dis: &[Dissection],
+    keying: Keying,
+) -> (Vec<u32>, Vec<FlowEntry>) {
     let unit = pcap.format().ts_unit();
-    let mut t = FlowTable::with_capacity(pcap.len());
-    for (i, d) in dis.iter().enumerate().take(pcap.len()) {
+    let n = dis.len().min(pcap.len());
+    let recs = (0..n)
+        .filter_map(|i| {
+            let p = pcap.packet(i);
+            frag_rec(&dis[i], p.data, keying, ts_ref(p, unit), i as u64)
+        })
+        .collect();
+    let over = frag::resolve(recs, unit);
+    replay(pcap, n, &over, |i| {
+        frag::flow_key(&dis[i], pcap.packet(i).data, keying)
+    })
+}
+
+/// The flow table of the first `n` packets: each with the key and direction
+/// `key_dir` gives, or the one `over` (sorted by index) has for it.
+fn replay<C: Capture + ?Sized>(
+    pcap: &C,
+    n: usize,
+    over: &[(u64, FlowKey, u8)],
+    key_dir: impl Fn(usize) -> (Option<FlowKey>, u8),
+) -> (Vec<u32>, Vec<FlowEntry>) {
+    let unit = pcap.format().ts_unit();
+    let mut t = FlowTable::with_capacity(n);
+    let mut over = over.iter().peekable();
+    for i in 0..n {
+        let (key, dir) = match over.next_if(|o| o.0 == i as u64) {
+            Some(&(_, k, d)) => (Some(k), d),
+            None => key_dir(i),
+        };
         let p = pcap.packet(i);
-        t.push(d.key, d.dir, ts_ref(p, unit), p.data.len());
+        t.push(key, dir, ts_ref(p, unit), p.data.len());
     }
     t.finish()
 }
 
 /// `flow_table` without keeping the dissections: packets are dissected in
-/// parallel batches of `FLOW_BATCH`, and only their flow ids are kept.
-fn flow_ids_of<C: Capture + ?Sized>(pcap: &C, threads: usize) -> (Vec<u32>, Vec<FlowEntry>) {
+/// parallel batches of `FLOW_BATCH`, and only their flow ids are kept, with
+/// a direction bit and, for IP fragments, a record for matching them.
+fn flow_ids_of<C: Capture + ?Sized>(
+    pcap: &C,
+    threads: usize,
+    keying: Keying,
+) -> (Vec<u32>, Vec<FlowEntry>, Unkeyed) {
     let (lt, unit, n) = (pcap.format().linktype, pcap.format().ts_unit(), pcap.len());
     let mut t = FlowTable::with_capacity(n);
     let mut idx: Vec<usize> = Vec::with_capacity(FLOW_BATCH.min(n));
+    let mut unkeyed = Unkeyed::default();
+    let mut recs = Vec::new();
+    // Directions, for replaying the table with matched fragments.
+    let mut dirs = if keying.frag_flows {
+        vec![0u64; n.div_ceil(64)]
+    } else {
+        Vec::new()
+    };
     for start in (0..n).step_by(FLOW_BATCH) {
         idx.clear();
         idx.extend(start..(start + FLOW_BATCH).min(n));
         let keys = par_map(&idx, threads, |&i| {
-            let d = dissect(lt, pcap.packet(i).data);
-            (d.key, d.dir)
+            let p = pcap.packet(i);
+            let d = dissect(lt, p.data, keying);
+            let mut u = Unkeyed::default();
+            u.count(&d, p.data, keying);
+            let rec = frag_rec(&d, p.data, keying, ts_ref(p, unit), i as u64);
+            let (key, dir) = frag::flow_key(&d, p.data, keying);
+            (key, dir, u, rec)
         });
-        for (&i, (key, dir)) in idx.iter().zip(keys) {
+        for (&i, (key, dir, u, rec)) in idx.iter().zip(keys) {
             let p = pcap.packet(i);
             t.push(key, dir, ts_ref(p, unit), p.data.len());
+            unkeyed.add(u);
+            recs.extend(rec);
+            if dir == 1 && keying.frag_flows {
+                dirs[i / 64] |= 1 << (i % 64);
+            }
         }
     }
-    t.finish()
+    let (fid, flows) = t.finish();
+    let over = frag::resolve(recs, unit);
+    if over.is_empty() {
+        return (fid, flows, unkeyed);
+    }
+    let (fid, flows) = replay(pcap, n, &over, |i| {
+        (
+            flows[fid[i] as usize].key,
+            (dirs[i / 64] >> (i % 64)) as u8 & 1,
+        )
+    });
+    (fid, flows, unkeyed)
 }
 
 /// Assigns flow ids in order of first appearance. The hash table holds flow
@@ -530,6 +652,16 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(
     opts: &Options,
     w: &mut W,
 ) -> Result<u64> {
+    Ok(compress_to_report(pcap, opts, w)?.0)
+}
+
+/// [`compress_to`], also returning the packets `opts.keying` left without
+/// ports although they could have had them (all 0 with `Keying::ALL`).
+pub fn compress_to_report<C: Capture + ?Sized, W: std::io::Write>(
+    pcap: &C,
+    opts: &Options,
+    w: &mut W,
+) -> Result<(u64, Unkeyed)> {
     let st = opts.strategy;
     let f = pcap.format();
     let lt = f.linktype;
@@ -539,7 +671,7 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(
     let threads = opts.threads.max(1);
 
     let trace = Trace::new();
-    let (fid, flows) = flow_ids_of(pcap, threads);
+    let (fid, flows, unkeyed) = flow_ids_of(pcap, threads, opts.keying);
     trace.phase("dissect + flows");
 
     let rank = (st.order == PacketOrder::Services).then(|| service_rank(&flows));
@@ -587,6 +719,7 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(
     let block_payload = |b: usize| {
         payload_stream(
             lt,
+            opts.keying,
             order[blocks[b].clone()]
                 .iter()
                 .map(|&i| pcap.packet(i as usize)),
@@ -608,6 +741,7 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(
         header: opts.header,
         payload: opts.payload,
         header_nice_len: opts.header_nice_len,
+        keying: opts.keying,
     };
     let block_streams: Vec<PackedBlock> = par_map_chunked(&ids, outer, 1, |&bi| {
         let pkts: Vec<BlockPkt> = order[blocks[bi].clone()]
@@ -763,7 +897,7 @@ pub fn compress_to<C: Capture + ?Sized, W: std::io::Write>(
     w.write_all(&dir)?;
     written += dir.len() as u64;
     trace.phase("write");
-    Ok(written)
+    Ok((written, unkeyed))
 }
 
 /// The archive head: magic, version, flags and the pcap global header.
@@ -789,6 +923,8 @@ pub(crate) fn archive_flags(opts: &Options, ts_split: bool, dedup_on: bool) -> u
     );
     set(opts.header.codec == Codec::Xz, F_HEADER_XZ);
     set(opts.payload.codec == Codec::Xz, F_PAYLOAD_XZ);
+    set(opts.keying.partial_l4, F_PARTIAL_L4);
+    set(opts.keying.frag_flows, F_FRAG_FLOWS);
     flags
 }
 
@@ -900,6 +1036,7 @@ pub(crate) struct BlockCfg {
     pub header: Coder,
     pub payload: Coder,
     pub header_nice_len: Option<u32>,
+    pub keying: Keying,
 }
 
 /// One packet of a block, in storage order: its record, its flow id and its
@@ -923,7 +1060,7 @@ pub(crate) fn build_block(cfg: &BlockCfg, pkts: &[BlockPkt]) -> Vec<Vec<u8>> {
     let mut buf = Vec::new();
     for bp in pkts {
         let p = bp.p;
-        let dis = dissect(f.linktype, p.data);
+        let dis = dissect(f.linktype, p.data, cfg.keying);
         buf.clear();
         buf.extend_from_slice(p.data);
         checksum_encode(&mut buf, &dis);
@@ -964,11 +1101,12 @@ pub(crate) fn build_block(cfg: &BlockCfg, pkts: &[BlockPkt]) -> Vec<Vec<u8>> {
 /// rewrite header bytes.
 pub(crate) fn payload_stream<'p>(
     linktype: u32,
+    keying: Keying,
     pkts: impl Iterator<Item = PacketRef<'p>>,
 ) -> Vec<u8> {
     let mut v = Vec::new();
     for p in pkts {
-        let h = dissect(linktype, p.data).hdr_len.min(p.data.len());
+        let h = dissect(linktype, p.data, keying).hdr_len.min(p.data.len());
         v.extend_from_slice(&p.data[h..]);
     }
     v
@@ -1543,6 +1681,11 @@ impl<'a> Archive<'a> {
         self.flags & flag != 0
     }
 
+    /// How the archive's packets were keyed, from its flags.
+    pub fn keying(&self) -> Keying {
+        keying_of(self.flags)
+    }
+
     /// Whether `ip` occurs in the capture: `Some(false)` is certain;
     /// `Some(true)` is certain only if `exact` (from the flow index),
     /// otherwise it may be a filter false positive. `None` if the archive
@@ -1647,7 +1790,7 @@ impl<'a> Archive<'a> {
             recs.extend_from_slice(hdrs.bytes(h)?);
             recs.extend_from_slice(pays.bytes(cap - h)?);
             let data = &mut recs[start + RECORD_HEADER_LEN..];
-            let mut dis = dissect(f.linktype, data);
+            let mut dis = dissect(f.linktype, data, self.keying());
             addr_decode(data, &mut dis, pctx.flow(j)?.1)?;
             ctx.decode(data, &dis);
             checksum_decode(data, &dis);
@@ -1932,7 +2075,7 @@ impl<'a> Archive<'a> {
                     .0;
                 // `src`/`dst` need the packet's direction.
                 let dir = if f.key.is_some() && directional {
-                    dissect(self.format.linktype, p.data).dir
+                    dissect(self.format.linktype, p.data, self.keying()).dir
                 } else {
                     0
                 };
@@ -1968,16 +2111,29 @@ pub(crate) fn check_head(h: &[u8]) -> Result<u16> {
     Ok(flags)
 }
 
+/// The keying of an archive with `flags`.
+pub fn keying_of(flags: u16) -> Keying {
+    Keying {
+        partial_l4: flags & F_PARTIAL_L4 != 0,
+        frag_flows: flags & F_FRAG_FLOWS != 0,
+    }
+}
+
 /// The packets of `pcap` that match `e`, as a pcap file, computed directly
 /// from the capture: the reference that a filtered
 /// [`Archive::decompress`] must reproduce.
 pub fn filter_reference(pcap: &PcapFile, e: &Expr) -> Vec<u8> {
+    filter_reference_with(pcap, e, Keying::ALL)
+}
+
+/// [`filter_reference`] for an archive compressed with `keying`.
+pub fn filter_reference_with(pcap: &PcapFile, e: &Expr, keying: Keying) -> Vec<u8> {
     let dis: Vec<Dissection> = pcap
         .packets
         .iter()
-        .map(|p| dissect(pcap.format.linktype, &p.data))
+        .map(|p| dissect(pcap.format.linktype, &p.data, keying))
         .collect();
-    let (fid, flows) = flow_table(pcap, &dis);
+    let (fid, flows) = flow_table(pcap, &dis, keying);
     let unit = pcap.format.ts_unit();
     let infos: Vec<FlowInfo> = flows.iter().map(|f| f.info(unit)).collect();
     let mut out = pcap.header.to_vec();

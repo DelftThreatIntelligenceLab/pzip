@@ -53,18 +53,20 @@ use crate::addrfilter::{self, AddrFilter};
 use crate::archive::{
     Archive, BlockCfg, BlockCtx, BlockPkt, BlockRef, ChunkLookup, Coder, DirBlock, DirSummary,
     F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, FlowEntry, FlowIdCoder, G_CHUNKS, G_FIDS, G_INDEX,
-    MAGIC, NGLOBAL, Options, PacketOrder, ReadStats, STORE_BLOCK, Side, StreamRef, Strip,
-    archive_flags, build_block, encode_directory, encode_head, pack_block, payload_stream,
+    MAGIC, NGLOBAL, Options, PacketOrder, ReadStats, STORE_BLOCK, Side, StreamRef, Strip, Unkeyed,
+    archive_flags, build_block, encode_directory, encode_head, frag_rec, pack_block,
+    payload_stream,
 };
 use crate::codec::{
     Codec, Trace, compress as compress_stream, compress_memory, compress_reader, par_map,
     par_map_chunked, put_ivarint, put_uvarint,
 };
 use crate::dedup::decode_refs;
-use crate::dissect::dissect;
+use crate::dissect::{Keying, dissect};
 use crate::extsort::{RUN_WRITE_MEM, Sorter, SpillBuf, TempDir};
 use crate::filter::{Expr, FlowInfo, Match};
 use crate::flow::FlowKey;
+use crate::frag::{self, FRAG_KEY_LEN, FragKey, Resolved, Resolver};
 use crate::pcap::{Format, GLOBAL_HEADER_LEN, PacketRef, RECORD_HEADER_LEN};
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::File;
@@ -178,6 +180,9 @@ pub struct Report {
     /// How the archive differs from the one `compress` writes without a
     /// bound; empty when it is byte for byte the same.
     pub differs: Vec<String>,
+    /// Packets the keying left without ports although they could have had
+    /// them (all 0 with `Keying::ALL`).
+    pub unkeyed: Unkeyed,
 }
 
 /// Memory of compressing one block: its records and per-packet state, its
@@ -802,6 +807,7 @@ struct Flows<'t> {
     s3: FlowRecords<'t>,
     /// The capture's addresses, for its address filter.
     s7: Sorter<'t>,
+    unkeyed: Unkeyed,
 }
 
 /// The flow records of stage 2: sorted by first index, or written in that
@@ -972,6 +978,7 @@ fn flows_by_table<'t>(
     threads: usize,
     tmp: &'t TempDir,
     plen: usize,
+    keying: Keying,
 ) -> Result<Option<Flows<'t>>> {
     // Alive while the capture is read: the table, the packet→flow sort and a
     // batch. Then the table is copied into the flow and address sorts.
@@ -982,6 +989,7 @@ fn flows_by_table<'t>(
     let (lt, unit) = (f.linktype, f.ts_unit());
     let (mut n, mut ts_split, mut t_min, mut t_max, mut data_bytes) =
         (0u64, false, u64::MAX, 0u64, 0u64);
+    let mut unkeyed = Unkeyed::default();
     let mut batch = Vec::with_capacity(BATCH_BYTES + (64 << 10));
     let mut starts = Vec::new();
     let mut val = Vec::with_capacity(plen + 8);
@@ -998,10 +1006,19 @@ fn flows_by_table<'t>(
             starts.push(s);
         }
         let keys = par_map(&starts, threads, |&s| {
-            let d = dissect(lt, record(f, &batch[s..]).data);
-            (d.key, d.dir)
+            let data = record(f, &batch[s..]).data;
+            let d = dissect(lt, data, keying);
+            let mut u = Unkeyed::default();
+            u.count(&d, data, keying);
+            let (key, dir) = frag::flow_key(&d, data, keying);
+            (key, dir, u, keying.frag_flows && d.later_fragment())
         });
-        for (&s, (key, dir)) in starts.iter().zip(keys) {
+        for (&s, (key, dir, u, later)) in starts.iter().zip(keys) {
+            // Matching fragments needs all of them first: `flows_by_sort`.
+            if later {
+                return Ok(None);
+            }
+            unkeyed.add(u);
             let p = record(f, &batch[s..]);
             let t = ts_of(p, unit);
             ts_split |= p.ts_frac as u64 >= unit;
@@ -1063,6 +1080,7 @@ fn flows_by_table<'t>(
         s2,
         s3: FlowRecords::InOrder(s3),
         s7,
+        unkeyed,
     }))
 }
 
@@ -1076,20 +1094,22 @@ fn flows_by_sort<'t>(
     threads: usize,
     tmp: &'t TempDir,
     plen: usize,
+    keying: Keying,
     trace: &Trace,
 ) -> Result<Flows<'t>> {
-    // 1. Dissect; sort (flow key, index).
+    // 1. Dissect; sort (flow key, index). IP fragments also go into a sort
+    // by (fragment key, time, index); later fragments join the first sort
+    // once matched.
     let mut rd = PcapStream::open(input, avail / 4)?;
     let (f, header) = (rd.format, rd.header);
     let (lt, unit) = (f.linktype, f.ts_unit());
-    let mut s1 = Sorter::new(
-        tmp,
-        "flows",
-        KEY_LEN + 8,
-        bounds.cap(avail.saturating_sub(BATCH_MEM + RUN_WRITE_MEM)),
-    );
+    let s1_mem = avail.saturating_sub(BATCH_MEM + RUN_WRITE_MEM);
+    let sf_mem = if keying.frag_flows { s1_mem / 8 } else { 0 };
+    let mut s1 = Sorter::new(tmp, "flows", KEY_LEN + 8, bounds.cap(s1_mem - sf_mem));
+    let mut sf = Sorter::new(tmp, "frags", FRAG_KEY_LEN + 16, bounds.cap(sf_mem));
     let (mut n, mut ts_split, mut t_min, mut t_max, mut data_bytes) =
         (0u64, false, u64::MAX, 0u64, 0u64);
+    let mut unkeyed = Unkeyed::default();
     let mut batch = Vec::with_capacity(BATCH_BYTES + (64 << 10));
     let mut starts = Vec::new();
     loop {
@@ -1106,22 +1126,40 @@ fn flows_by_sort<'t>(
         }
         let keys = par_map(&starts, threads, |&s| {
             let p = record(f, &batch[s..]);
-            let d = dissect(lt, p.data);
-            (key_bytes(&d.key), d.dir)
+            let d = dissect(lt, p.data, keying);
+            let mut u = Unkeyed::default();
+            u.count(&d, p.data, keying);
+            let rec = frag_rec(&d, p.data, keying, 0, 0).map(|r| (r.key, r.ports));
+            let (key, dir) = frag::flow_key(&d, p.data, keying);
+            (key_bytes(&key), dir, u, rec)
         });
-        for (&s, (k, dir)) in starts.iter().zip(keys) {
+        for (&s, (k, dir, u, rec)) in starts.iter().zip(keys) {
             let p = record(f, &batch[s..]);
             let t = ts_of(p, unit);
             ts_split |= p.ts_frac as u64 >= unit;
             (t_min, t_max) = (t_min.min(t), t_max.max(t));
             data_bytes += p.data.len() as u64;
-            let mut key = [0u8; KEY_LEN + 8];
-            key[..KEY_LEN].copy_from_slice(&k);
-            key[KEY_LEN..].copy_from_slice(&n.to_be_bytes());
-            let mut v = [0u8; 13];
-            v[..8].copy_from_slice(&t.to_le_bytes());
-            v[8..12].copy_from_slice(&(p.data.len() as u32).to_le_bytes());
-            v[12] = dir;
+            unkeyed.add(u);
+            let len = p.data.len() as u32;
+            if let Some((fk, ports)) = rec {
+                let mut key = [0u8; FRAG_KEY_LEN + 16];
+                key[..FRAG_KEY_LEN].copy_from_slice(&fk);
+                key[FRAG_KEY_LEN..FRAG_KEY_LEN + 8].copy_from_slice(&t.to_be_bytes());
+                key[FRAG_KEY_LEN + 8..].copy_from_slice(&n.to_be_bytes());
+                let mut v = [0u8; 9];
+                if let Some((sp, dp)) = ports {
+                    v[0] = 1;
+                    v[1..3].copy_from_slice(&sp.to_be_bytes());
+                    v[3..5].copy_from_slice(&dp.to_be_bytes());
+                }
+                v[5..].copy_from_slice(&len.to_le_bytes());
+                sf.push(&key, &v)?;
+                if ports.is_none() {
+                    n += 1;
+                    continue;
+                }
+            }
+            let (key, v) = flow_record(&k, n, t, len, dir);
             s1.push(&key, &v)?;
             n += 1;
         }
@@ -1134,6 +1172,39 @@ fn flows_by_sort<'t>(
     drop(rd);
     drop(batch);
     trace.phase("bounded: dissect");
+    if !sf.is_empty() {
+        let mut it = sf.finish(bounds.cap(sf_mem))?;
+        let mut r = Resolver::new(unit);
+        let mut res = Ok(());
+        let mut put = |x: Resolved| {
+            if res.is_ok() {
+                let (key, v) = flow_record(&key_bytes(&Some(x.key)), x.idx, x.ts, x.len, x.dir);
+                res = s1.push(&key, &v);
+            }
+        };
+        while let Some((k, v)) = it.next_record()? {
+            let fk: FragKey = k[..FRAG_KEY_LEN].try_into().unwrap();
+            let ports = (v[0] == 1).then(|| {
+                (
+                    u16::from_be_bytes([v[1], v[2]]),
+                    u16::from_be_bytes([v[3], v[4]]),
+                )
+            });
+            r.push(
+                &fk,
+                be64(&k[FRAG_KEY_LEN..]),
+                be64(&k[FRAG_KEY_LEN + 8..]),
+                u32::from_le_bytes(v[5..9].try_into().unwrap()),
+                ports,
+                &mut put,
+            );
+        }
+        r.finish(&mut put);
+        res?;
+        trace.phase("bounded: fragments");
+    } else {
+        drop(sf);
+    }
 
     // 2. Flows in key order: statistics, first packets, addresses.
     let mut it1 = s1.finish(bounds.cap(avail / 5))?;
@@ -1207,7 +1278,27 @@ fn flows_by_sort<'t>(
         s2,
         s3: FlowRecords::Sorted(s3),
         s7,
+        unkeyed,
     })
+}
+
+/// A record of the (flow key, index) sort: key bytes `k` and index `i`;
+/// time, length and direction.
+fn flow_record(
+    k: &[u8; KEY_LEN],
+    i: u64,
+    t: u64,
+    len: u32,
+    dir: u8,
+) -> ([u8; KEY_LEN + 8], [u8; 13]) {
+    let mut key = [0u8; KEY_LEN + 8];
+    key[..KEY_LEN].copy_from_slice(k);
+    key[KEY_LEN..].copy_from_slice(&i.to_be_bytes());
+    let mut v = [0u8; 13];
+    v[..8].copy_from_slice(&t.to_le_bytes());
+    v[8..12].copy_from_slice(&len.to_le_bytes());
+    v[12] = dir;
+    (key, v)
 }
 
 /// Compress the capture at `input` into an archive written to `w`, within
@@ -1263,14 +1354,24 @@ pub fn compress_file(
         s2,
         s3,
         s7,
-    } = match flows_by_table(input, bounds, avail, threads, &tmp, plen)? {
+        unkeyed,
+    } = match flows_by_table(input, bounds, avail, threads, &tmp, plen, opts.keying)? {
         Some(fl) => {
             trace.phase("bounded: flow table");
             fl
         }
         None => {
             trace.phase("bounded: flow table does not fit");
-            flows_by_sort(input, bounds, avail, threads, &tmp, plen, &trace)?
+            flows_by_sort(
+                input,
+                bounds,
+                avail,
+                threads,
+                &tmp,
+                plen,
+                opts.keying,
+                &trace,
+            )?
         }
     };
 
@@ -1453,7 +1554,7 @@ pub fn compress_file(
         tfile,
         spilled,
     };
-    let r = finish_archive(p, w, &trace);
+    let r = finish_archive(p, w, &trace).map(|r| Report { unkeyed, ..r });
     let _ = std::fs::remove_file(&tpath);
     r
 }
@@ -1761,6 +1862,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
             let raw = read_spilled(&tfile, &spilled[b])?;
             Ok(payload_stream(
                 lt,
+                opts.keying,
                 spilled_pkts(f, &raw).iter().map(|p| p.p),
             ))
         };
@@ -1848,6 +1950,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         header: opts.header,
         payload: opts.payload,
         header_nice_len: opts.header_nice_len,
+        keying: opts.keying,
     };
     let job = job_mem(opts, st.block_size, avg_pkt);
     // Alive next to the coders: the dedup removal list (read with avail/8),
@@ -2017,6 +2120,7 @@ fn finish_archive(p: Prepared, w: &mut dyn Write, trace: &Trace) -> Result<Repor
         jobs,
         addr_filter,
         differs,
+        unkeyed: Unkeyed::default(),
     })
 }
 
@@ -2341,7 +2445,7 @@ pub fn decompress_file(
                     let pk = ar.format.read_record_ref(rec).context("corrupt record")?.0;
                     // `src`/`dst` need the packet's direction.
                     let dir = if f.key.is_some() && directional {
-                        dissect(ar.format.linktype, pk.data).dir
+                        dissect(ar.format.linktype, pk.data, ar.keying()).dir
                     } else {
                         0
                     };
@@ -2508,9 +2612,9 @@ mod tests {
         let dis: Vec<_> = pcap
             .packets
             .iter()
-            .map(|p| dissect(pcap.format.linktype, &p.data))
+            .map(|p| dissect(pcap.format.linktype, &p.data, Keying::ALL))
             .collect();
-        let (_, mut flows) = flow_table(&pcap, &dis);
+        let (_, mut flows) = flow_table(&pcap, &dis, Keying::ALL);
         flows[3].min_ts -= 5;
         flows[7].max_ts += 9;
         let tmp = TempDir::new_in(&std::env::temp_dir()).unwrap();
@@ -2534,9 +2638,9 @@ mod tests {
         let dis: Vec<_> = pcap
             .packets
             .iter()
-            .map(|p| dissect(pcap.format.linktype, &p.data))
+            .map(|p| dissect(pcap.format.linktype, &p.data, Keying::ALL))
             .collect();
-        let (_, flows) = flow_table(&pcap, &dis);
+        let (_, flows) = flow_table(&pcap, &dis, Keying::ALL);
         for fe in &flows {
             let d = decode_flow(&encode_flow(fe));
             assert_eq!(

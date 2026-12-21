@@ -6,7 +6,7 @@
 //! them. Packets that end in application data are then truncated (caplen
 //! shrinks, origlen is kept), which is how pcap represents a snapped packet.
 
-use crate::dissect::dissect;
+use crate::dissect::{Keying, dissect};
 use crate::flow::FlowKey;
 use crate::pcap::PcapFile;
 use std::collections::HashMap;
@@ -80,7 +80,7 @@ pub fn strip_tls(pcap: &mut PcapFile) -> TlsStats {
     let mut dirs: HashMap<DirKey, RawSegs> = HashMap::new();
     let mut syn_seq: HashMap<DirKey, u32> = HashMap::new();
     for (idx, p) in pcap.packets.iter().enumerate() {
-        let d = dissect(lt, &p.data);
+        let d = dissect(lt, &p.data, Keying::ALL);
         let (Some(key), Some(tcp)) = (d.key, d.tcp) else {
             continue;
         };

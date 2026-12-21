@@ -13,7 +13,7 @@
 use anyhow::{Context, Result, ensure};
 use libpzip::archive::{self, Archive, Coder, G_INDEX, Options, PacketOrder, Strategy};
 use libpzip::codec::{self, Codec};
-use libpzip::dissect::dissect;
+use libpzip::dissect::{Keying, dissect};
 use libpzip::filter::Expr;
 use libpzip::pcap::PcapFile;
 use serde::Serialize;
@@ -151,7 +151,7 @@ pub fn fmt_size(b: u64) -> String {
 fn default_filters(pcap: &PcapFile) -> Vec<String> {
     let mut per_flow: HashMap<libpzip::flow::FlowKey, u64> = HashMap::new();
     for p in &pcap.packets {
-        if let Some(k) = dissect(pcap.format.linktype, &p.data).key {
+        if let Some(k) = dissect(pcap.format.linktype, &p.data, Keying::ALL).key {
             *per_flow.entry(k).or_default() += p.data.len() as u64;
         }
     }

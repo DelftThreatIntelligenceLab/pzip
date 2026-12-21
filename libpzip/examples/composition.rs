@@ -7,7 +7,7 @@
 //! headers) and payload. Payload is further split by service, guessed from
 //! the server port (lower of the two ports).
 
-use libpzip::dissect::dissect;
+use libpzip::dissect::{Keying, dissect};
 use libpzip::pcap::{GLOBAL_HEADER_LEN, PcapFile, RECORD_HEADER_LEN};
 
 fn main() {
@@ -21,7 +21,7 @@ fn main() {
         let lt = pcap.format.linktype;
         let mut c = [0u64; 8]; // proto hdr, unparsed, payload, tls, http, tcp other, udp, other
         for p in &pcap.packets {
-            let d = dissect(lt, &p.data);
+            let d = dissect(lt, &p.data, Keying::ALL);
             let Some(k) = d.key else {
                 c[1] += p.data.len() as u64;
                 continue;

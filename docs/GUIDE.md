@@ -122,6 +122,15 @@ Predicates, combined with `and`, `or`, `not` and parentheses:
 (`1427909030.5`). Packets that couldn't be dissected (ARP etc.) match `time`
 and negated predicates only.
 
+`port` also matches TCP and UDP packets whose header was cut off by a small
+snaplen (68 and 96 bytes are common in older datasets), as long as the 4
+bytes of the ports were captured, and IP fragments: the first fragment by
+its own ports, later ones by those of their first fragment (same addresses,
+protocol and fragment id, nearest in time within 30 s). These are format
+options, both on by default: `compress --options partial-l4,frag-flows`.
+Leave one out (or pass `--options none`) and port filters miss those
+packets, as on archives from older pzip versions; pzip warns about both.
+
 ```sh
 pzip d capture.pz -o slice.pcap -f "time 2015-04-01T17:30 .. 2015-04-01T17:35"
 pzip d capture.pz -o big.pcap -f "proto tcp and bytes > 10M"

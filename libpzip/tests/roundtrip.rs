@@ -3,7 +3,7 @@ use libpzip::archive::{
     flow_table,
 };
 use libpzip::codec::Codec;
-use libpzip::dissect::{LINKTYPE_RAW, dissect};
+use libpzip::dissect::{Keying, LINKTYPE_RAW, dissect};
 use libpzip::filter::Expr;
 use libpzip::pcap::{Capture, Format, Packet, PcapFile, PcapView, make_header};
 use libpzip::synth::{Rng, Scenario, generate};
@@ -115,7 +115,11 @@ fn file_format_variants_are_lossless() {
             },
         );
     }
-    assert!(dissect(LINKTYPE_RAW, &p.packets[1].data).key.is_some());
+    assert!(
+        dissect(LINKTYPE_RAW, &p.packets[1].data, Keying::ALL)
+            .key
+            .is_some()
+    );
     for opts in all_options() {
         roundtrip(&p, &opts);
     }
@@ -133,7 +137,7 @@ fn filtered_decompression_matches_naive_filter() {
     let flows: Vec<_> = pcap
         .packets
         .iter()
-        .filter_map(|p| dissect(lt, &p.data).key)
+        .filter_map(|p| dissect(lt, &p.data, Keying::ALL).key)
         .collect();
     let k = flows[flows.len() / 2];
     // Times from the capture itself: the first packet and a third of the way in.
@@ -237,7 +241,7 @@ fn strip_tls_keeps_handshakes_and_drops_app_data() {
     for (o, s) in orig.packets.iter().zip(&pcap.packets) {
         assert_eq!(o.orig_len, s.orig_len);
         assert!(s.data.len() <= o.data.len());
-        let d = dissect(1, &o.data);
+        let d = dissect(1, &o.data, Keying::ALL);
         let pl = &o.data[d.payload.clone()];
         if pl.first() == Some(&22) && pl.get(1) == Some(&3) {
             assert_eq!(&s.data[d.payload.start..d.payload.start + 5], &pl[..5]);
@@ -272,7 +276,7 @@ fn checksum_transform_zeroes_valid_checksums() {
     let pcap = generate(Scenario::Mixed, 11, 40);
     let (mut v6_seen, mut udp_seen) = (false, false);
     for p in &pcap.packets {
-        let dis = dissect(1, &p.data);
+        let dis = dissect(1, &p.data, Keying::ALL);
         let mut d = p.data.clone();
         libpzip::delta::checksum_encode(&mut d, &dis);
         if let Some(ip) = &dis.ip4_hdr {
@@ -342,7 +346,7 @@ fn tcp_timestamps_are_predicted() {
     // TSval exactly and the MACs repeat: both code to zeros.
     let mut ctx = libpzip::delta::DeltaCtx::new();
     for (i, p) in pcap.packets.iter().enumerate() {
-        let dis = dissect(1, &p.data);
+        let dis = dissect(1, &p.data, Keying::ALL);
         let t = dis.tcp.unwrap().ts_off.expect("timestamps option found");
         let mut d = p.data.clone();
         ctx.encode(&mut d, &dis);
@@ -464,7 +468,7 @@ fn tcp_transfer_fields_are_predicted() {
     let mut ranked = 0;
     let mut seen = [false; 2];
     for (i, p) in pcap.packets.iter().enumerate() {
-        let dis = dissect(1, &p.data);
+        let dis = dissect(1, &p.data, Keying::ALL);
         let tcp = dis.tcp.unwrap();
         let mut d = p.data.clone();
         ctx.encode(&mut d, &dis);
@@ -502,7 +506,7 @@ fn tcp_transfer_fields_are_predicted() {
 fn addresses_and_ports_reduce_to_the_direction() {
     let pcap = generate(Scenario::Mixed, 5, 10);
     for p in &pcap.packets {
-        let mut dis = dissect(1, &p.data);
+        let mut dis = dissect(1, &p.data, Keying::ALL);
         let (Some(key), Some(o)) = (dis.key, dis.addr_off) else {
             continue;
         };
@@ -512,7 +516,7 @@ fn addresses_and_ports_reduce_to_the_direction() {
         assert_eq!(d[o], dis.dir);
         assert!(d[o + 1..o + 2 * w].iter().all(|&b| b == 0));
         let dir = dis.dir;
-        let mut tdis = dissect(1, &d);
+        let mut tdis = dissect(1, &d, Keying::ALL);
         assert_eq!(
             (tdis.hdr_len, tdis.payload.clone()),
             (dis.hdr_len, dis.payload.clone())
@@ -555,7 +559,7 @@ fn telescope_round_trips_and_filters() {
     let keys: Vec<_> = pcap
         .packets
         .iter()
-        .filter_map(|p| dissect(lt, &p.data).key)
+        .filter_map(|p| dissect(lt, &p.data, Keying::ALL).key)
         .collect();
     let k = keys[keys.len() / 3];
     for f in [
@@ -631,7 +635,7 @@ fn address_filter_is_sized_to_the_archive() {
     let ips: std::collections::HashSet<std::net::IpAddr> = pcap
         .packets
         .iter()
-        .filter_map(|p| dissect(lt, &p.data).key)
+        .filter_map(|p| dissect(lt, &p.data, Keying::ALL).key)
         .flat_map(|k| [k.ip_a(), k.ip_b()])
         .collect();
     let ar_bytes = roundtrip(
@@ -711,8 +715,12 @@ fn time_filters_handle_backwards_timestamps() {
         }
     }
     let lt = pcap.format.linktype;
-    let dis: Vec<_> = pcap.packets.iter().map(|p| dissect(lt, &p.data)).collect();
-    let (_, flows) = flow_table(&pcap, &dis);
+    let dis: Vec<_> = pcap
+        .packets
+        .iter()
+        .map(|p| dissect(lt, &p.data, Keying::ALL))
+        .collect();
+    let (_, flows) = flow_table(&pcap, &dis, Keying::ALL);
     assert!(
         flows.iter().any(|f| f.min_ts != f.first_ts),
         "test needs backwards steps"
