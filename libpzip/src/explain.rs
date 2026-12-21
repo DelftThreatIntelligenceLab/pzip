@@ -18,7 +18,7 @@ use crate::archive::{
 };
 use crate::codec::{put_ivarint, put_uvarint};
 use crate::delta::{DeltaCtx, addr_encode, checksum_encode};
-use crate::dissect::{Dissection, dissect};
+use crate::dissect::{Dissection, Keying, dissect};
 use crate::hdrcol;
 use crate::pcap::{GLOBAL_HEADER_LEN, PcapFile, RECORD_HEADER_LEN};
 
@@ -58,7 +58,10 @@ impl Stream {
 pub fn explain(pcap: &PcapFile, order: PacketOrder) -> Vec<Stream> {
     let f = pcap.format;
     let pkts = &pcap.packets;
-    let dis: Vec<Dissection> = pkts.iter().map(|p| dissect(f.linktype, &p.data)).collect();
+    let dis: Vec<Dissection> = pkts
+        .iter()
+        .map(|p| dissect(f.linktype, &p.data, Keying::ALL))
+        .collect();
     let mut rec_off = Vec::with_capacity(pkts.len());
     let mut off = GLOBAL_HEADER_LEN as i64;
     for p in pkts {
@@ -66,7 +69,7 @@ pub fn explain(pcap: &PcapFile, order: PacketOrder) -> Vec<Stream> {
         off += (RECORD_HEADER_LEN + p.data.len()) as i64;
     }
 
-    let (fid, flows) = flow_table(pcap, &dis);
+    let (fid, flows) = flow_table(pcap, &dis, Keying::ALL);
     let unit = f.ts_unit();
     let rank = (order == PacketOrder::Services).then(|| service_rank(&flows));
     let order = sort_order(&fid, flows.len(), rank.as_deref());

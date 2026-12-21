@@ -348,3 +348,84 @@ fn completions_cover_the_visible_subcommands() {
         );
     }
 }
+
+/// Records in a little-endian pcap file.
+fn count_packets(path: &Path) -> usize {
+    let d = std::fs::read(path).unwrap();
+    let (mut off, mut n) = (24, 0);
+    while off + 16 <= d.len() {
+        off += 16 + u32::from_le_bytes(d[off + 8..off + 12].try_into().unwrap()) as usize;
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn port_filters_with_and_without_format_options() {
+    let dir = std::env::temp_dir().join(format!("pzip-cli-options-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Per capture from testdata/gen_keying.py (the issue's repros): its port
+    // filter, and per --options the packets it keeps and whether compression
+    // warns that an option left some packets without ports.
+    let cases = [
+        (
+            "frag.pcap",
+            "port 53",
+            [
+                (None, 4, false),
+                (Some("partial-l4,frag-flows"), 4, false),
+                (Some("frag-flows"), 4, false),
+                (Some("partial-l4"), 1, true),
+                (Some("none"), 1, true),
+            ],
+        ),
+        (
+            "syn68.pcap",
+            "port 443",
+            [
+                (None, 4, false),
+                (Some("frag-flows,partial-l4"), 4, false),
+                (Some("partial-l4"), 4, false),
+                (Some("frag-flows"), 2, true),
+                (Some("none"), 2, true),
+            ],
+        ),
+    ];
+    for (name, filter, runs) in cases {
+        let input = testdata(name);
+        let orig = std::fs::read(&input).unwrap();
+        for (options, want, warns) in runs {
+            let ctx = format!("{name} --options {options:?}");
+            let pz = dir.join(format!("{name}.pz"));
+            let mut args = vec!["compress", "-f", "-k", s(&input), "-o", s(&pz)];
+            if let Some(o) = options {
+                args.extend(["--options", o]);
+            }
+            let (ok, err) = pzip(&args);
+            assert!(ok, "{ctx}: {err}");
+            assert_eq!(err.contains("indexed without ports"), warns, "{ctx}: {err}");
+            assert!(restores(&pz, &orig), "{ctx}");
+            let out = dir.join("out.pcap");
+            let (ok, err) = pzip(&["decompress", s(&pz), "-o", s(&out), "-f", filter]);
+            assert!(ok, "{ctx}: {err}");
+            assert_eq!(count_packets(&out), want, "{ctx}");
+            // Reading a port filter warns whenever an option is off.
+            let all = options.is_none_or(|o| o.contains("partial-l4") && o.contains("frag-flows"));
+            assert_eq!(
+                !err.contains("archive written without"),
+                all,
+                "{ctx}: {err}"
+            );
+        }
+    }
+    let (ok, err) = pzip(&[
+        "compress",
+        "-k",
+        s(&testdata("frag.pcap")),
+        "--options",
+        "none,frag-flows",
+    ]);
+    assert!(!ok && err.contains("cannot be combined"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

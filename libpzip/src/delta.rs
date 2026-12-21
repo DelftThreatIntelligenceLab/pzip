@@ -126,7 +126,9 @@ impl DeltaCtx {
                 // The payload length is 4 bytes into the header, the source address 8.
                 swap_len(d, a - 4, d.len().saturating_sub(a + 32));
             }
+            // Not for a truncated header (`partial_l4`).
             if dis.tcp.is_none()
+                && !dis.partial_l4
                 && key.proto == 17
                 && let Some(u) = dis.port_off
                 && dis.payload.end >= u + 8
@@ -286,6 +288,18 @@ pub fn addr_decode(d: &mut [u8], dis: &mut Dissection, key: Option<FlowKey>) -> 
         d[p..p + 2].copy_from_slice(&sp.to_be_bytes());
         d[p + 2..p + 4].copy_from_slice(&dp.to_be_bytes());
     }
+    // A packet without ports (a later IP fragment) may be indexed with the
+    // ports of its first fragment (`FRAG_FLOWS`); the encoder keyed it
+    // without them, so its per-flow state does too.
+    let key = if dis.port_off.is_none() && key.has_ports() {
+        FlowKey {
+            pa: 0,
+            pb: 0,
+            ..key
+        }
+    } else {
+        key
+    };
     (dis.key, dis.dir) = (Some(key), dir);
     Ok(())
 }

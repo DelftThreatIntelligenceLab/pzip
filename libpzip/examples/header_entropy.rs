@@ -3,7 +3,7 @@
 //! `cargo run --release --example header_entropy -- file.pcap [hdr_len]`
 
 use libpzip::delta::{DeltaCtx, checksum_encode};
-use libpzip::dissect::dissect;
+use libpzip::dissect::{Keying, dissect};
 use libpzip::pcap::PcapFile;
 use std::collections::HashMap;
 
@@ -21,7 +21,7 @@ fn main() {
     let keys: Vec<_> = pcap
         .packets
         .iter()
-        .map(|p| dissect(lt, &p.data).key)
+        .map(|p| dissect(lt, &p.data, Keying::ALL).key)
         .collect();
     let mut first: HashMap<_, usize> = HashMap::new();
     for (i, k) in keys.iter().enumerate() {
@@ -34,7 +34,7 @@ fn main() {
     let mut ctx = DeltaCtx::new();
     for &i in &order {
         let p = &pcap.packets[i];
-        let dis = dissect(lt, &p.data);
+        let dis = dissect(lt, &p.data, Keying::ALL);
         let mut d = p.data.clone();
         checksum_encode(&mut d, &dis);
         ctx.encode(&mut d, &dis);

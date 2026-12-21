@@ -41,6 +41,7 @@ pub mod explain;
 pub mod extsort;
 pub mod filter;
 pub mod flow;
+pub mod frag;
 pub mod hdrcol;
 pub mod pcap;
 pub mod search;

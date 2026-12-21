@@ -10,11 +10,12 @@ use crate::bench::{BenchArgs, fmt_size};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use libpzip::archive::{
-    self, Archive, Coder, F_DEDUP, F_SERVICE_ORDER, F_TLS_STRIPPED, F_TS_SPLIT, G_CHUNKS, G_FIDS,
-    G_INDEX, Options, PacketOrder, Side,
+    self, Archive, Coder, F_DEDUP, F_FRAG_FLOWS, F_PARTIAL_L4, F_SERVICE_ORDER, F_TLS_STRIPPED,
+    F_TS_SPLIT, G_CHUNKS, G_FIDS, G_INDEX, Options, PacketOrder, Side, Unkeyed,
 };
 use libpzip::bounded::{self, Bounds, Part};
 use libpzip::codec::{Codec, Trace, default_threads};
+use libpzip::dissect::Keying;
 use libpzip::filter::{Expr, Match, format_time};
 use libpzip::pcap::{Capture, PcapFile, PcapView};
 use std::path::{Path, PathBuf};
@@ -280,6 +281,13 @@ struct CompressArgs {
     /// LOSSY: zero and truncate TLS application data, keeping handshakes.
     #[arg(long)]
     strip_tls: bool,
+    /// Format options to apply, comma-separated (default: all of them). partial-l4: index TCP/UDP
+    /// packets whose header was cut off by a small snaplen with their ports. frag-flows: index IP
+    /// fragments with their datagram's ports (later fragments with those of their first fragment).
+    /// none: neither, as archives from earlier pzip versions. Port filters miss the packets an
+    /// option left out.
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "LIST")]
+    options: Option<Vec<FormatOption>>,
     /// Memory bound (e.g. 512M, 2G), lowering the default: 80% of the available memory (see
     /// docs/GUIDE.md, Memory). Captures that do not fit are sorted on disk, in --tmp-dir; the archive is
     /// the same either way.
@@ -333,8 +341,29 @@ impl CompressArgs {
         }
         opts.threads = self.threads.unwrap_or_else(default_threads);
         opts.tls_stripped = self.strip_tls;
+        if let Some(list) = &self.options {
+            ensure!(
+                !list.contains(&FormatOption::None) || list.len() == 1,
+                "--options: 'none' cannot be combined with other options"
+            );
+            opts.keying = Keying {
+                partial_l4: list.contains(&FormatOption::PartialL4),
+                frag_flows: list.contains(&FormatOption::FragFlows),
+            };
+        }
         Ok(opts)
     }
+}
+
+/// `--options`: the optional format features (archive flags).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum FormatOption {
+    /// Ports of truncated TCP/UDP headers (flag PARTIAL_L4).
+    PartialL4,
+    /// IP fragments keyed with their datagram's ports (flag FRAG_FLOWS).
+    FragFlows,
+    /// No optional features.
+    None,
 }
 
 /// Presets for `compress --profile`.
@@ -482,14 +511,15 @@ fn compress_file(
             s.packets_truncated,
             s.bytes_removed
         );
-        (
-            archive::compress_to(&pcap, opts, &mut w)?,
-            pcap.packets.len(),
-        )
+        let (size, unkeyed) = archive::compress_to_report(&pcap, opts, &mut w)?;
+        warn_unkeyed(input, unkeyed);
+        (size, pcap.packets.len())
     } else {
         let pcap = PcapView::parse(&raw).with_context(|| input.display().to_string())?;
         trace.phase("index pcap");
-        (archive::compress_to(&pcap, opts, &mut w)?, pcap.len())
+        let (size, unkeyed) = archive::compress_to_report(&pcap, opts, &mut w)?;
+        warn_unkeyed(input, unkeyed);
+        (size, pcap.len())
     };
     w.into_inner()
         .map_err(|e| e.into_error())
@@ -526,6 +556,48 @@ fn compress_file(
         out: size as usize,
         packets,
     })
+}
+
+/// Warn about packets that --options left without ports, which port filters
+/// will miss.
+fn warn_unkeyed(input: &Path, u: Unkeyed) {
+    if u.partial > 0 {
+        eprintln!(
+            "warning: {}: {} TCP/UDP packets with a truncated header indexed without ports (--options without partial-l4); port filters will miss them",
+            input.display(),
+            u.partial
+        );
+    }
+    if u.frags > 0 {
+        eprintln!(
+            "warning: {}: {} TCP/UDP IP fragments indexed without ports (--options without frag-flows); port filters will miss them",
+            input.display(),
+            u.frags
+        );
+    }
+}
+
+/// Warn when a port filter reads an archive whose keying leaves some
+/// TCP/UDP packets without ports.
+fn warn_port_filter(ar: &Archive, e: Option<&Expr>, input: &Path) {
+    if !e.is_some_and(Expr::uses_ports) {
+        return;
+    }
+    let missing: Vec<&str> = [
+        (F_PARTIAL_L4, "partial-l4 (truncated headers)"),
+        (F_FRAG_FLOWS, "frag-flows (IP fragments)"),
+    ]
+    .into_iter()
+    .filter(|&(f, _)| !ar.has(f))
+    .map(|(_, s)| s)
+    .collect();
+    if !missing.is_empty() {
+        eprintln!(
+            "warning: {}: archive written without {}; port filters may miss such TCP/UDP packets (recompress with this pzip and the default --options to index them)",
+            input.display(),
+            missing.join(", ")
+        );
+    }
 }
 
 /// Compress a pcap inside gzip, xz or zstd. It is decompressed to a temporary
@@ -627,6 +699,7 @@ fn compress_file_bounded(
     for d in &report.differs {
         eprintln!("note: {}: {d}", input.display());
     }
+    warn_unkeyed(input, report.unkeyed);
     if rm {
         let same = bounded::verify_file(out, input, &bounds, opts.threads)?;
         ensure!(
@@ -949,6 +1022,7 @@ fn main() -> Result<()> {
             // Mapped: a filtered read only touches the blocks it needs.
             let data = archive::map_file(&input)?;
             let ar = Archive::open(&data)?;
+            warn_port_filter(&ar, expr.as_ref(), &input);
             trace.phase("map file");
             let file = std::fs::File::create(&path)
                 .with_context(|| format!("creating {}", path.display()))?;
@@ -991,6 +1065,9 @@ fn main() -> Result<()> {
         } => {
             let data = archive::map_file(&input)?;
             let ar = Archive::open(&data)?;
+            if let Some(f) = &filter {
+                warn_port_filter(&ar, Some(&Expr::parse(f)?), &input);
+            }
             info(
                 &ar,
                 data.len(),
@@ -1127,6 +1204,8 @@ fn info(ar: &Archive, total: usize, list: bool, filter: Option<&str>) -> Result<
             flag(F_DEDUP, "dedup"),
             flag(F_TS_SPLIT, "split timestamps"),
             flag(F_TLS_STRIPPED, "tls-stripped (lossy)"),
+            flag(F_PARTIAL_L4, "partial-l4"),
+            flag(F_FRAG_FLOWS, "frag-flows"),
         ]
         .into_iter()
         .flatten(),

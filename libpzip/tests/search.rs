@@ -1,5 +1,5 @@
 use libpzip::archive::{Archive, Coder, Options, compress, filter_reference, merge};
-use libpzip::dissect::dissect;
+use libpzip::dissect::{Keying, dissect};
 use libpzip::filter::Expr;
 use libpzip::pcap::{PcapFile, concat, merge_by_time};
 use libpzip::search::{Depth, find_archives, search};
@@ -52,7 +52,7 @@ fn search_matches_filtering_each_capture() {
     let k = pcaps[2]
         .packets
         .iter()
-        .filter_map(|p| dissect(lt, &p.data).key)
+        .filter_map(|p| dissect(lt, &p.data, Keying::ALL).key)
         .nth(40)
         .unwrap();
     let t1 = pcaps[1].packets[pcaps[1].packets.len() / 2].ts_sec;

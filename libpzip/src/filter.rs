@@ -229,6 +229,15 @@ impl Expr {
         }
     }
 
+    /// Whether the filter has a `port` predicate.
+    pub fn uses_ports(&self) -> bool {
+        match self {
+            Expr::Not(e) => e.uses_ports(),
+            Expr::And(a, b) | Expr::Or(a, b) => a.uses_ports() || b.uses_ports(),
+            p => matches!(p, Expr::Port(..)),
+        }
+    }
+
     /// Whether the filter looks at packet directions (`src`, `dst`).
     pub fn directional(&self) -> bool {
         match self {

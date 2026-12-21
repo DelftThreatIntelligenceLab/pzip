@@ -102,8 +102,12 @@ Readers must reject any version other than 7.
 | 3 | 0x0008 | `SERVICE_ORDER` | flows are stored in service order instead of order of first appearance (§5) |
 | 4 | 0x0010 | `HEADER_XZ` | header-side streams are xz streams; otherwise zstd frames |
 | 5 | 0x0020 | `PAYLOAD_XZ` | payload-side streams are xz streams; otherwise zstd frames |
+| 6 | 0x0040 | `PARTIAL_L4` | unfragmented TCP/UDP packets whose header was truncated (by the snaplen) are keyed with their ports (§8.3); dissection depends on it |
+| 7 | 0x0080 | `FRAG_FLOWS` | IP fragments of TCP/UDP datagrams are indexed with the datagram's ports (§8.4); readers decode as usual |
 
-Readers must reject bits 6–15.
+Readers must reject bits 8–15.
+Readers from before bits 6 and 7 reject archives that have them, rather
+than decoding them wrongly.
 
 Every archive of this version has: packets grouped by flow (§5), a flow
 index and per-packet flow ids (§4.1, §4.2), separate header, payload and
@@ -622,9 +626,10 @@ restored value. Each step applies only if the field's bytes were captured
    the swap never changes the dissection.
    - IPv4: `swap(IPv4 header start + 2, caplen − IPv4 header start)`;
      IPv6: `swap(IPv6 header start + 4, caplen − IPv6 header start − 40)`.
-   - UDP (no `tcp`, protocol 17, `port_off` present and the L4 payload
-     end ≥ `port_off` + 8): `swap(port_off + 4, L4 payload end − port_off)`,
-     the payload end being the end of the IP payload (§8.3).
+   - UDP (no `tcp`, protocol 17, `port_off` present, not a partial
+     header (§8.3), and the L4 payload end ≥ `port_off` + 8):
+     `swap(port_off + 4, L4 payload end − port_off)`, the payload end
+     being the end of the IP payload (§8.3).
 1. **MAC addresses** (`mac_off`, 12 bytes: destination, then source):
    the prediction `p` is `st.mac`; else `peer.mac` with its two 6-byte
    halves swapped; else 12 zero bytes. Store `bytes XOR p`; then `st.mac`
@@ -674,7 +679,11 @@ with a flow key, with `w` = 4 (IPv4) or 16 (IPv6) and `addr_off` and
   and protocol must match the dissected packet's. Write back the source
   endpoint (`a`, port `a` if `dir` = 0, else `b`, port `b`) and the
   destination endpoint (the other one). The packet's flow key is that key
-  and its direction `dir`.
+  and its direction `dir`; but if the packet has no `port_off` and the
+  key's protocol is TCP or UDP, its ports are set to 0. (With
+  `FRAG_FLOWS`, a fragment's flow has its datagram's ports, while the
+  encoder's per-flow state (§7.2) used the packet's own key, with ports 0.
+  Without it such keys have ports 0 anyway.)
 
 ---
 
@@ -714,8 +723,12 @@ Definitions:
     IP payload length.
   - IPv6: `payload_length − extension header bytes` when `payload_length`
     > 0; otherwise the captured IP payload length.
-- **Fragments:** a fragmented IP payload, first fragment included, is
-  never parsed as TCP/UDP.
+- **Fragments:** an IPv4 packet with the more-fragments flag or a nonzero
+  fragment offset, or an IPv6 packet with a fragment header that has
+  either, carries a fragmented IP payload. Its fragment offset and id
+  (IPv4 identification, IPv6 fragment identification) are those of that
+  header. A fragmented payload, first fragment included, is never parsed
+  as a complete TCP/UDP header.
 
 ### 8.3 Transport, key and offsets
 
@@ -723,11 +736,21 @@ Definitions:
 |---|---|---|---|---|---|---|
 | TCP, not fragmented, header parses | TCP ports | TCP start + data offset × 4 | `declared − data offset × 4` | TCP start | TCP start + 4 | TCP start + 16 |
 | UDP, not fragmented, 8 bytes present | UDP ports | UDP start + 8 | `declared − 8` | UDP start | – | UDP start + 6 |
+| partial header (only with `PARTIAL_L4`): TCP or UDP not covered above, not fragmented, at least 4 bytes of IP payload | the first 4 bytes | L4 start + `h` | `declared − h` | L4 start | – | – |
 | any other IP payload | 0, 0 | L4 start | `declared` | – | – | – |
 | undissectable | no key | caplen | – | – | – | – |
 
 The TCP/UDP checksum field is only used if
 `L4 start + declared ≤ caplen` (§7.1).
+
+For a partial header, `h` is the header length as far as it was captured:
+8 for UDP; for TCP the data offset × 4 if header byte 12 was captured,
+else the captured length; then at least 4 and at most the captured IP
+payload. It covers truncated headers: a snaplen of 68 cuts a SYN's
+options. Partial headers have no TCP fields and no checksum; the rules
+read lengths, the data offset and the fragment fields only, which no
+transform changes. Fragments are never partial headers; §8.4 indexes
+them.
 
 Further offsets, for packets with a flow key:
 - **`mac_off`:** 0 for link type 1 (Ethernet), absent otherwise.
@@ -748,6 +771,28 @@ Further offsets, for packets with a flow key:
 port `a`, `b`, port `b`), where `(a, port a) ≤ (b, port b)` compares the
 16-byte addresses (IPv4 in the first 4 bytes, the rest zero) and then the
 port. **Direction** is 0 if the packet's source is endpoint `a`, else 1.
+
+### 8.4 Fragment flows (`FRAG_FLOWS`)
+
+*Encoder only*: the decoder takes keys from the flow index (§7.3), so this
+rule decides which flow a packet is indexed under, not how it is coded.
+
+Every IP fragment (§8.2) of a TCP or UDP datagram is keyed by §8.3 with
+ports 0. Its fragment key is (IP version, protocol, source address,
+destination address, fragment id), taken from the original packet.
+- A **first fragment** (offset 0) with at least 4 bytes of IP payload is
+  indexed under the key made from the ports in those 4 bytes (source
+  port, then destination port), with its direction from that key.
+- A **later fragment** (offset > 0) is indexed under the flow of the
+  first fragment with the same fragment key that is nearest in time, at
+  most 30 s away (Linux's reassembly timeout), the earlier one on a tie:
+  under the key made from that first fragment's ports, in the packet's own
+  direction.
+- Any other fragment (a first one with fewer than 4 bytes, a later one
+  without a first one) keeps its key with ports 0.
+
+The reference encoder sorts the fragment records by (fragment key, time,
+capture index) and matches them in one pass.
 
 ---
 
@@ -864,6 +909,7 @@ and protocols other than TCP and UDP everything beyond the IP header.
 
 | version | change |
 |---:|---|
+| 7 (later) | Flags `PARTIAL_L4` (ports of truncated TCP/UDP headers, §8.3) and `FRAG_FLOWS` (IP fragments indexed with their datagram's ports, §8.4), independent and set by default. Archives without them decode as before; readers that predate them reject archives with them |
 | 7 | First final version: what earlier versions made optional is always applied (flow order or service order, flow ids and the full flow index, separate streams with per-block metadata and field-column headers, checksum ranks, flow context and every prediction), and the flags `SORTED`, `COLUMNS`, `DELTA`, `HAS_FIDS`, `HAS_INDEX`, `LOCAL_META`, `CHECKSUM`, `FLOW_CTX`, `HDR_GROUPED` and `NO_INDEX_ADDRS` are gone, with the delta-coding field (the head shrinks to 31 bytes). The TSval clock-rate prediction is dropped. Codecs: zstd and xz only, chosen separately for the header side and the payload side (`HEADER_XZ`, `PAYLOAD_XZ`); deflate and brotli are gone. Global streams: flow ids, flow index, dedup chunk lengths; per-block address filters are gone. The capture's address filter is sized to the archive |
 | 6 | `DELTA` also codes the IP and UDP length fields (swapped with 0 when they match the captured length), acks by rank among the peer's latest segment ends, the TCP window as a difference, TSval from the capture time at the direction's clock rate, and SACK edges relative to the ack. The flow index stores endpoints in the roles of the flow's first packet (flag `0x80` in section 0). The head gains the delta coding field (one bit per prediction, `--delta-coding`) |
 | 5 | `DELTA` also predicts MAC addresses, a direction's first sequence number (from the peer's ack) and the TCP timestamps option. New `FLOW_CTX` flag: addresses and ports are rebuilt from the flow index, and timestamps are coded per flow from each flow's first timestamp. Optional `SERVICE_ORDER` flag: flows stored grouped by service. `HDR_GROUPED`: header rows grouped by header length, optionally as field columns. Address filters (binary fuse filters) of IP addresses (in the directory and global stream 6) and `NO_INDEX_ADDRS`. The flow index gains section 9 (earliest/latest time exceptions). The codec field (bits 10 and 11) gains brotli |
